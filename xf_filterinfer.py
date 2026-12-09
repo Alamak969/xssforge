@@ -6,10 +6,11 @@ time. This module answers the question that actually decides payload choice:
     *which substrings does the filter reject?*
 
 Method: send a canary plus exactly one token, compare against the baseline that
-carries the same canary, classify PASS / BLOCKED / STRIPPED / REDIRECT, then
-combine passing tokens pairwise to expose pattern rules (a WAF that allows
-'onload=' and 'confirm(' but blocks 'onload=confirm('), and greedily minimize
-each blocked combination to the shortest rejected substring.
+carries the same canary, and classify PASS / BLOCKED / STRIPPED / REDIRECT.
+Rule discovery probes seeded signature families first (a WAF that allows
+'onload=' and 'confirm(' but blocks the 4-token 'onload=confirm(' needs the full
+signature, not a pair), then 2-grams and 3-grams of passing tokens, greedily
+minimizing each blocked combination to the shortest rejected substring.
 
 The resulting profile is used to order payload strategies so the first request
 of the payload phase is already filter-safe.
@@ -49,6 +50,16 @@ COMBINE_TOKENS = [
 
 MAX_REQUESTS_DEFAULT = 160
 
+# Known signature families. Blind 2-token combinations can never reconstruct a
+# 4-token rule such as "onload=confirm(" (onload + = + confirm + (), so probe the
+# real signatures directly before falling back to blind combination.
+SEED_RULES = [
+    "onload=alert(", "onload=confirm(", "onload=prompt(",
+    "onerror=alert(", "onerror=confirm(", "onfocus=alert(",
+    "ontoggle=alert(", "onbegin=alert(", "onmouseover=alert(",
+    "<script>alert", "alert(", "eval(", "javascript:",
+]
+
 
 def _body(resp):
     return getattr(resp, "text", "") or ""
@@ -72,7 +83,7 @@ def classify(resp, canary, requested_url="", baseline_body=""):
     fp = xf_waf.fingerprint(dict(getattr(resp, "headers", {}) or {}), body, status)
     if status in BLOCK_STATUS or fp.get("blocked") or fp.get("challenge"):
         return "BLOCKED"
-    if xf_waf.inferred_block(200, status, baseline_body, body):
+    if xf_waf.inferred_block(200, status, baseline_body, body, canary):
         return "BLOCKED"
     final = _final_url(resp)
     if requested_url and final:
@@ -84,6 +95,40 @@ def classify(resp, canary, requested_url="", baseline_body=""):
     if canary not in body:
         return "STRIPPED"
     return "PASS"
+
+
+def _decompose(rule):
+    """'onload=confirm(' -> ['onload', '=', 'confirm', '(']"""
+    parts, buf = [], ""
+    for ch in rule:
+        if ch.isalnum() or ch == ":":
+            buf += ch
+        else:
+            if buf:
+                parts.append(buf)
+                buf = ""
+            parts.append(ch)
+    if buf:
+        parts.append(buf)
+    return parts
+
+
+def _probe_seeded(prober, profile):
+    """Directly test known signature families before blind combinations.
+
+    A WAF that allows 'onload=' and 'confirm(' individually but rejects
+    'onload=confirm(' is invisible to pairwise probing; a seeded signature
+    exposes it, and minimization trims it to the shortest rejected substring.
+    """
+    for rule in SEED_RULES:
+        if rule in profile["blocked_rules"]:
+            continue
+        if prober.verdict(rule) != "BLOCKED":
+            continue
+        rule_min = minimize(lambda s: prober.verdict(s) == "BLOCKED",
+                            _decompose(rule))
+        if rule_min and rule_min not in profile["blocked_rules"]:
+            profile["blocked_rules"].append(rule_min)
 
 
 def minimize(test_fn, parts):
@@ -113,6 +158,9 @@ class _Prober:
         self.baseline_body = ""
         self.baseline_status = 200
         self.requested_url = ""
+        # verdict() caches by token only. The cache is per-prober (one point)
+        # and must never be shared across points: the canary and baseline body
+        # differ, so a token's verdict is only valid for this point.
         self.cache = {}
 
     def _send(self, value):
@@ -185,16 +233,21 @@ def infer(factory, limiter, opts, points, max_points=2, budget=MAX_REQUESTS_DEFA
                 if name not in profile["pass"]:
                     profile["pass"].append(name)
 
-        # Pairwise rule discovery on tokens that individually pass.
+        # Rule discovery: seeded signatures first, then 2-grams, then 3-grams.
+        # Cheap probes run before expensive ones; each depth is skipped once the
+        # request budget is mostly spent so the payload phase is not starved.
         if maximize:
+            _probe_seeded(prober, profile)
             passing = [t for t in COMBINE_TOKENS if prober.verdict(t) == "PASS"]
-            for a, b in itertools.combinations(passing, 2):
-                combo = a + b
-                if len(combo) > 40:
-                    continue
-                if prober.verdict(combo) == "BLOCKED":
-                    rule = minimize(lambda s: prober.verdict(s) == "BLOCKED",
-                                    [a, b])
+            for depth in (2, 3):
+                if prober.sent >= prober.budget * 0.7:
+                    break  # save budget for the payload phase
+                for combo in itertools.combinations(passing, depth):
+                    s = "".join(combo)
+                    if len(s) > 40 or prober.verdict(s) != "BLOCKED":
+                        continue
+                    rule = minimize(lambda x: prober.verdict(x) == "BLOCKED",
+                                    list(combo))
                     if rule and rule not in profile["blocked_rules"]:
                         profile["blocked_rules"].append(rule)
         profile["points"].append(point_res)

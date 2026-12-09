@@ -144,27 +144,29 @@ def annotate(results, verifier=None):
     for r in results or []:
         for cand in r.get("candidates") or []:
             status = str(cand.get("status") or "").upper()
+            # Assign (not setdefault): a stale verdict/reason from an earlier
+            # pass must never survive re-annotation.
             if status == "CONFIRMED" and cand.get("browser_evidence"):
-                cand.setdefault("verification", FINDING_CONFIRMED)
-                cand.setdefault("verification_reason", "browser canary execution proof")
+                cand["verification"] = FINDING_CONFIRMED
+                cand["verification_reason"] = "browser canary execution proof"
             elif status == "BLIND":
-                cand.setdefault("verification", FINDING_CALLBACK)
-                cand.setdefault("verification_reason", _default_reason(cand, verifier))
+                cand["verification"] = FINDING_CALLBACK
+                cand["verification_reason"] = _default_reason(cand, verifier)
                 cand.setdefault("callback_evidence", callback_evidence(r))
             else:
-                cand.setdefault("verification", FINDING_NOT_VERIFIED)
-                cand.setdefault("verification_reason", _default_reason(cand, verifier))
+                cand["verification"] = FINDING_NOT_VERIFIED
+                cand["verification_reason"] = _default_reason(cand, verifier)
             summary[cand["verification"]] = summary.get(cand["verification"], 0) + 1
         for d in r.get("dom_findings") or []:
             if not d.get("browser_evidence"):
-                d.setdefault("verification", FINDING_NOT_VERIFIED)
-                d.setdefault("verification_reason", _default_reason(d, verifier))
+                d["verification"] = FINDING_NOT_VERIFIED
+                d["verification_reason"] = _default_reason(d, verifier)
             else:
-                d.setdefault("verification", FINDING_CONFIRMED)
-                d.setdefault("verification_reason", "browser canary execution proof")
+                d["verification"] = FINDING_CONFIRMED
+                d["verification_reason"] = "browser canary execution proof"
             summary[d["verification"]] = summary.get(d["verification"], 0) + 1
         if r.get("blind_confirmed"):
-            r.setdefault("verification", FINDING_CALLBACK)
+            r["verification"] = FINDING_CALLBACK
             r.setdefault("callback_evidence", callback_evidence(r))
     return summary
 

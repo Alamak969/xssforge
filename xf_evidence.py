@@ -15,10 +15,10 @@ TIER_RANK = {"V": 3, "A": 2, "R": 1, "I": 0}
 TIER_LABEL = {"V": "verified", "A": "actionable", "R": "reflection",
               "I": "informational"}
 
-# Verification verdicts (kept in sync with the report layer). A finding may
-# only carry FINDING_CONFIRMED when browser_evidence is present.
-FINDING_CONFIRMED = "confirmed"
-FINDING_NOT_VERIFIED = "not-verified"
+# Verification verdicts have a single source of truth (xf_verify) so the tier
+# grader and the verification layer agree on the vocabulary. A finding may only
+# carry FINDING_CONFIRMED when browser_evidence is present.
+from xf_verify import FINDING_CONFIRMED, FINDING_NOT_VERIFIED
 
 
 def detection_method(result, cand):
@@ -30,6 +30,9 @@ def detection_method(result, cand):
     if loc == "libscan":
         return "library"
     if status == "CONFIRMED":
+        if not cand.get("browser_evidence"):
+            # Nothing ran: do not imply a browser/DOM oracle was used.
+            return "none"
         if loc in ("fragment", "dom", "stored") or name.startswith(
                 ("dom:", "fragment:")):
             return "dom-verification"
@@ -92,13 +95,15 @@ def _stamp_verification(cand):
     """Keep verification status consistent with actual proof."""
     status = (cand.get("status") or "").upper()
     if status == "CONFIRMED":
+        # Assignment, not setdefault: a stale verdict/reason from an earlier
+        # pass (or from a loaded JSON) must never survive re-annotation.
         if cand.get("browser_evidence"):
-            cand.setdefault("verification", FINDING_CONFIRMED)
-            cand.setdefault("verification_reason", "browser canary execution proof")
+            cand["verification"] = FINDING_CONFIRMED
+            cand["verification_reason"] = "browser canary execution proof"
         else:
-            cand.setdefault("verification", FINDING_NOT_VERIFIED)
-            cand.setdefault("verification_reason",
-                            "CONFIRMED status recorded without browser_evidence")
+            cand["verification"] = FINDING_NOT_VERIFIED
+            cand["verification_reason"] = (
+                "CONFIRMED status recorded without browser_evidence")
 
 
 def annotate(results, dedupe=True):

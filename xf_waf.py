@@ -118,19 +118,28 @@ def fingerprint(headers, body, status):
     }
 
 
-def inferred_block(baseline_status, probe_status, baseline_body, probe_body):
+def inferred_block(baseline_status, probe_status, baseline_body, probe_body,
+                   canary=""):
     """Block verdict for targets whose filter returns a bare status code.
 
     Evidence used: baseline request succeeded, probe request was rejected by a
     block status, probe body is (near) empty or much shorter than the baseline.
     This is how a 403/406 with no headers and no banner is still classified as
     'filtered' instead of 'no reflection'.
+
+    When the canary is supplied (the baseline reflected it), a 403/406 whose
+    body does not carry the canary is a block regardless of body size: a WAF
+    error page is often larger than the real baseline, so length alone is
+    unreliable.
     """
     if probe_status not in BLOCK_STATUS:
         return False
     if baseline_status in BLOCK_STATUS:
         return False  # cannot distinguish; baseline is already blocked
-    return len(probe_body or "") < max(64, int(0.2 * len(baseline_body or "")))
+    probe_body = probe_body or ""
+    if canary and probe_status in (403, 406) and canary not in probe_body:
+        return True
+    return len(probe_body) < max(256, int(0.2 * len(baseline_body or "")))
 
 
 def suggest_encoders(waf):

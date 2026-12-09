@@ -1,8 +1,11 @@
 import json
+from urllib.parse import urlparse, parse_qs
+
 import pytest
 
 import xf_evidence as ev
 import xf_filterinfer as fi
+import xf_points
 import xf_waf
 import xf_payloads_filtered as pf
 
@@ -146,3 +149,55 @@ def test_wordlists_exist_and_have_no_duplicates():
 def test_filter_corpus_is_loaded_with_canary():
     all_payloads = {p for _n, p in P.PAYLOADS.get("html", [])}
     assert "<svg>x<set attributeName=onload to=confirm('__M__')>" in all_payloads
+
+
+# ---- live inference (mock server) -----------------------------------------
+class _Opts:
+    timeout = 5.0
+    insecure = False
+    raw_inject = False
+
+
+class _RLimiter:
+    def wait(self):
+        pass
+
+
+class _MockServer:
+    """Reflects the canary, but rejects the 'onload=confirm(' signature."""
+
+    RULE = "onload=confirm("
+
+    def get(self):
+        return self
+
+    def request(self, **kwargs):
+        q = parse_qs(urlparse(kwargs["url"]).query).get("q", [""])[0]
+        if self.RULE in q:
+            return _R(403, "Access Denied", kwargs["url"])
+        return _R(200, "<html>echo: %s</html>" % q, kwargs["url"])
+
+
+def _q_point():
+    return xf_points.Point(label="query:q", method="GET", url="http://t/?q=x",
+                           location="query", name="q", data={"q": "x"})
+
+
+def test_live_inference_finds_onload_confirm_rule():
+    """Inference (not just ranking) must recover a 4-token rule from a live 403."""
+    profile = fi.infer(_MockServer(), _RLimiter(), _Opts(), [_q_point()],
+                       max_points=1, budget=400)
+    assert "onload=confirm(" in profile["blocked_rules"], profile["blocked_rules"]
+    ranked = pf.rank(profile)
+    assert ranked[0]["strategy"] in ("set-attributeName-onload",
+                                     "set-attributeName-onload-spaced")
+
+
+def test_stale_verdict_is_replaced():
+    r = {"location": "query", "candidates": [
+        {"name": "query:q", "status": "CONFIRMED",
+         "verification": "CONFIRMED", "verification_reason": "stale"}]}
+    ev.annotate([r])
+    c = r["candidates"][0]
+    assert c["verification"] != "CONFIRMED"
+    assert "stale" not in c["verification_reason"]

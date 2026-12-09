@@ -3334,7 +3334,7 @@ def main():
         ish.stop()
 
     # ---- reports ----
-    xf_evidence.annotate(results)
+    xf_evidence.annotate(results, dedupe=not getattr(opts, "no_dedupe", False))
     poc_dropped = xf_evidence.only_poc(results) if opts.only_poc else 0
     if poc_dropped:
         emit(c("only-poc: dropped %d candidate(s) below tier V/A" % poc_dropped,
@@ -3344,8 +3344,12 @@ def main():
     if dropped:
         emit(c("confidence: high — dropped %d low-confidence reflection(s)" %
                dropped, "dim"))
-    xf_evidence.annotate(results)
+    xf_evidence.annotate(results, dedupe=not getattr(opts, "no_dedupe", False))
     verification_summary = xf_verify.annotate(results, state.get("browser_verifier"))
+    try:
+        xf_verify.assert_consistent(results)
+    except AssertionError as e:
+        emit(c("internal: inconsistent findings — %s" % str(e)[:120], "yellow"))
     payload_blocks = payload_block_count(state)
     meta = {"waf": fp.get("waf", []),
             "waf_blocked": bool(fp.get("blocked", False) or payload_blocks),

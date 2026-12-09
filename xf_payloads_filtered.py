@@ -211,7 +211,8 @@ def rank(profile, context=None, limit=0):
         scored.append((score, idx, s, hits))
     scored.sort(key=lambda x: (x[0], x[1]))
     out = [{"strategy": s["name"], "payload": s["payload"],
-            "why": ("uses filtered rule %s" % hits if hits else "filter-safe"),
+            "why": ("uses filtered rule %s" % ", ".join(hits) if hits
+                    else "filter-safe"),
             "note": s.get("note", "")} for _, _, s, hits in scored]
     return out[:limit] if limit else out
 
