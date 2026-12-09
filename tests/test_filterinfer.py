@@ -120,3 +120,29 @@ def test_benchmark_regressions_hold():
     verbatim = ("parameter is a closed whitelist/redirect on any non-canonical "
                 "value (canary rejected) — no reflection possible")
     assert whitelist["expect"]["verdict_contains"] in verbatim
+
+
+# ---- wordlist hygiene -----------------------------------------------------
+import glob
+import payloads as P
+
+_ROOT = os.path.join(os.path.dirname(__file__), "..")
+_WORDLISTS = sorted(glob.glob(os.path.join(_ROOT, "wordlists", "*.txt")))
+
+
+def test_wordlists_exist_and_have_no_duplicates():
+    assert _WORDLISTS, "expected wordlists/*.txt"
+    seen = {}
+    for path in _WORDLISTS:
+        with open(path, encoding="utf-8") as f:
+            lines = [x.strip() for x in f if x.strip()]
+        assert len(lines) == len(set(lines)), "intra-file duplicate in %s" % path
+        for line in lines:
+            assert line not in seen, "duplicate %r in %s and %s" % (
+                line, path, seen.get(line))
+            seen[line] = path
+
+
+def test_filter_corpus_is_loaded_with_canary():
+    all_payloads = {p for _n, p in P.PAYLOADS.get("html", [])}
+    assert "<svg>x<set attributeName=onload to=confirm('__M__')>" in all_payloads

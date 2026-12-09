@@ -591,6 +591,29 @@ def _filterinfer_context(ctx):
     return _FILTERIN_CTX.get(ctx.get("context"), "html")
 
 
+_WORDLIST_CACHE = {}
+
+
+def load_wordlist(name):
+    """Load a bundled wordlists/<name> file (cached, blank/duplicate lines skipped)."""
+    if name in _WORDLIST_CACHE:
+        return _WORDLIST_CACHE[name]
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "wordlists", name)
+    out, seen = [], set()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                p = line.rstrip("\n").strip()
+                if p and p not in seen:
+                    seen.add(p)
+                    out.append(p)
+    except OSError:
+        out = []
+    _WORDLIST_CACHE[name] = out
+    return out
+
+
 def gather_payloads(ctx, opts, csp=None):
     cats = _context_categories(ctx)
     prof = getattr(opts, "filter_profile", None) or {}
@@ -605,6 +628,20 @@ def gather_payloads(ctx, opts, csp=None):
     if infer_prof:
         fctx = _filterinfer_context(ctx)
         fseen = set()
+        # Curated filter-evasive vectors first *when the filter reports
+        # blocked substrings*: they structurally avoid the common handler=call(
+        # pattern rules. canaryize() rewrites their confirm(1) call to
+        # alert('TOKEN') so browser proof still works.
+        pattern_filter = bool(infer_prof.get("blocked_rules")
+                              or infer_prof.get("blocked"))
+        for i, p in enumerate(load_wordlist("filter-evasive.txt")
+                              if pattern_filter else []):
+            if p in fseen:
+                continue
+            if blocked_chars and any(ch in p for ch in blocked_chars):
+                continue
+            fseen.add(p)
+            filtered_items.append(("evasive:%d" % i, p))
         for i, p in enumerate(xf_payloads_filtered.payloads(infer_prof, context=fctx)):
             if not p or p in fseen:
                 continue

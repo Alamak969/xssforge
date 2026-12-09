@@ -607,7 +607,8 @@ def _gen_corpus_categories():
     }
     seen = set()
     for src in ("portswigger.txt", "hexbrain.txt", "2026-update.txt",
-                "extras-2026.txt", "cheatsheet-2026.txt"):
+                "extras-2026.txt", "cheatsheet-2026.txt",
+                "filter-2026-base.txt"):
         tag = src.split(".")[0]
         for idx, p in enumerate(_load(src)):
             if p in seen:
