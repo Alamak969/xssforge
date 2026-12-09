@@ -1,16 +1,24 @@
 """Evidence grading for findings (Dalfox-style tier + detection method).
 
 Tiers:
-  V = verified execution (browser dialog / DOM execution ack)
-  A = actionable (strong reflection with executable context, or OOB callback,
-      or outdated vulnerable library)
+  V = browser-verified execution (dialog / DOM execution ack)
+  A = actionable (executable reflection, OOB callback, outdated library)
   R = reflection only (echo observed, execution not proven)
-  I = informational (static candidate, low confidence)
+  I = informational (static candidate, or an inconsistent finding)
+
+Invariant enforced here: tier V requires browser_evidence. A blind callback is
+an OOB interaction, which can be produced by non-JS causes (link previewers,
+asset fetchers, logging pipelines), so it can never be V.
 """
 
 TIER_RANK = {"V": 3, "A": 2, "R": 1, "I": 0}
 TIER_LABEL = {"V": "verified", "A": "actionable", "R": "reflection",
               "I": "informational"}
+
+# Verification verdicts (kept in sync with the report layer). A finding may
+# only carry FINDING_CONFIRMED when browser_evidence is present.
+FINDING_CONFIRMED = "confirmed"
+FINDING_NOT_VERIFIED = "not-verified"
 
 
 def detection_method(result, cand):
@@ -25,8 +33,6 @@ def detection_method(result, cand):
         if loc in ("fragment", "dom", "stored") or name.startswith(
                 ("dom:", "fragment:")):
             return "dom-verification"
-        if cand.get("screenshot"):
-            return "browser"
         return "browser"
     if "csti" in name or (cand.get("context") or "").lower() == "csti":
         return "csti"
@@ -47,55 +53,89 @@ def grade(result, cand):
     loc = (result.get("location") or "").lower()
     if status == "CONFIRMED":
         if cand.get("browser_evidence"):
-            tier = "V"
-            reason = "browser execution confirmed (canary/dialog evidence recorded)"
+            return ("V", method,
+                    "browser execution confirmed (canary/dialog evidence recorded)")
+        # Status without proof is a defect upstream: surface it, never upgrade it.
+        return ("I", method,
+                "status CONFIRMED without browser_evidence (inconsistent finding)")
+    if status == "BLIND" or result.get("blind_confirmed"):
+        return ("A", method,
+                "out-of-band interaction observed; non-JS fetch/preview causes "
+                "possible, browser execution not established")
+    if conf >= 90:
+        return "A", method, "high-confidence context evidence; execution not proven"
+    if loc == "libscan":
+        return "A", method, "outdated JS library with a known XSS advisory"
+    if status == "LIKELY" and conf >= 70:
+        return "A", method, "executable reflection context (unproven browser execution)"
+    if method == "csti":
+        return "A", method, "client-side template injection candidate"
+    if status in ("LIKELY", "REFLECTED"):
+        return "R", method, "canary reflected but execution not proven"
+    return "I", method, "static/low-confidence candidate"
+
+
+def _dedupe_key(result, cand):
+    """One finding per (point, sink context, reflected-ness)."""
+    refl = cand.get("reflection") or {}
+    return (
+        str(result.get("location") or ""),
+        str(cand.get("name") or ""),
+        str(cand.get("context") or ""),
+        str(cand.get("tag") or ""),
+        str(cand.get("attribute") or ""),
+        str(refl.get("encoding") or ""),
+    )
+
+
+def _stamp_verification(cand):
+    """Keep verification status consistent with actual proof."""
+    status = (cand.get("status") or "").upper()
+    if status == "CONFIRMED":
+        if cand.get("browser_evidence"):
+            cand.setdefault("verification", FINDING_CONFIRMED)
+            cand.setdefault("verification_reason", "browser canary execution proof")
         else:
-            tier = "A"
-            reason = "status CONFIRMED but no browser evidence recorded; treat as unverified"
-    elif status == "BLIND":
-        tier = "V"
-        reason = "out-of-band callback confirmed payload execution"
-    elif conf >= 90:
-        tier = "A"
-        reason = "high-confidence context evidence; execution not proven"
-    elif loc == "libscan":
-        tier = "A"
-        reason = "outdated JS library with a known XSS advisory"
-    elif status == "LIKELY" and conf >= 70:
-        tier = "A"
-        reason = "executable reflection context (unproven browser execution)"
-    elif method == "csti":
-        tier = "A"
-        reason = "client-side template injection candidate"
-    elif status in ("LIKELY", "REFLECTED"):
-        tier = "R"
-        reason = "canary reflected but execution not proven"
-    else:
-        tier = "I"
-        reason = "static/low-confidence candidate"
-    return tier, method, reason
+            cand.setdefault("verification", FINDING_NOT_VERIFIED)
+            cand.setdefault("verification_reason",
+                            "CONFIRMED status recorded without browser_evidence")
 
 
-def annotate(results):
-    """Attach tier/detection_method/confidence_reason to every candidate and
-    the best grade to each result. Idempotent."""
+def annotate(results, dedupe=True):
+    """Attach tier/detection_method/confidence_reason and the best per-result
+    grade. Keeps the highest-ranked candidate of each duplicate group so a
+    vulnerable parameter yields one proof per sink, not fifty near-identical ones."""
     for r in results:
-        best = None
-        best_rank = -1
+        cands = r.get("candidates") or []
+        if dedupe and cands:
+            best_by_key = {}
+            for cand in cands:
+                tier, method, reason = grade(r, cand)
+                cand["tier"], cand["detection_method"], cand["confidence_reason"] = (
+                    tier, method, reason)
+                _stamp_verification(cand)
+                key = _dedupe_key(r, cand)
+                cur = best_by_key.get(key)
+                if cur is None or TIER_RANK[tier] > TIER_RANK[cur["tier"]]:
+                    best_by_key[key] = cand
+            keep = {id(c) for c in best_by_key.values()}
+            r["candidates"] = [c for c in cands if id(c) in keep]
+        else:
+            for cand in cands:
+                tier, method, reason = grade(r, cand)
+                cand["tier"], cand["detection_method"], cand["confidence_reason"] = (
+                    tier, method, reason)
+                _stamp_verification(cand)
+
+        best, best_rank = None, -1
         for cand in r.get("candidates") or []:
-            tier, method, reason = grade(r, cand)
-            cand["tier"] = tier
-            cand["detection_method"] = method
-            cand["confidence_reason"] = reason
-            rank = TIER_RANK.get(tier, 0)
+            rank = TIER_RANK.get(cand.get("tier", "I"), 0)
             if rank > best_rank:
                 best_rank, best = rank, cand
         if best is not None:
-            r["tier"] = best["tier"]
-            r["detection_method"] = best["detection_method"]
+            r["tier"], r["detection_method"] = best["tier"], best["detection_method"]
         elif r.get("blind_confirmed"):
-            r["tier"] = "V"
-            r["detection_method"] = "oob"
+            r["tier"], r["detection_method"] = "A", "oob"
         for d in r.get("dom_findings") or []:
             d.setdefault("tier", "I")
             d.setdefault("detection_method", "ast")
@@ -104,15 +144,11 @@ def annotate(results):
 
 
 def only_poc(results):
-    """Keep only verified/actionable execution evidence (PoC-grade)."""
+    """Keep only verified/actionable execution evidence (tier V/A)."""
     dropped = 0
     for r in results:
-        kept = []
-        for cand in r.get("candidates") or []:
-            if cand.get("tier") in ("V", "A"):
-                kept.append(cand)
-            else:
-                dropped += 1
+        kept = [c for c in (r.get("candidates") or []) if c.get("tier") in ("V", "A")]
+        dropped += len(r.get("candidates") or []) - len(kept)
         r["candidates"] = kept
     return dropped
 
@@ -125,3 +161,18 @@ def counts(results):
         for _ in r.get("dom_findings") or []:
             out["I"] += 1
     return out
+
+
+def assert_consistent(results):
+    """Raise if any finding claims more proof than it carries."""
+    bad = []
+    for r in results or []:
+        for c in r.get("candidates") or []:
+            if (str(c.get("status") or "").upper() == "CONFIRMED"
+                    and not c.get("browser_evidence")):
+                bad.append((r.get("location"), c.get("name")))
+            if c.get("verification") == FINDING_CONFIRMED and not c.get("browser_evidence"):
+                bad.append((r.get("location"), c.get("name")))
+    if bad:
+        raise AssertionError("inconsistent findings: %r" % (bad[:10],))
+    return True

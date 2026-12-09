@@ -183,3 +183,18 @@ def elapsed(started):
         return round(max(0.0, time.time() - float(started)), 3)
     except Exception:
         return None
+
+
+def assert_consistent(results):
+    """Raise if any finding claims more proof than it carries."""
+    bad = []
+    for r in results or []:
+        for c in r.get("candidates") or []:
+            if (str(c.get("status") or "").upper() == "CONFIRMED"
+                    and not c.get("browser_evidence")):
+                bad.append((r.get("location"), c.get("name")))
+            if c.get("verification") == FINDING_CONFIRMED and not c.get("browser_evidence"):
+                bad.append((r.get("location"), c.get("name")))
+    if bad:
+        raise AssertionError("inconsistent findings: %r" % (bad[:10],))
+    return True

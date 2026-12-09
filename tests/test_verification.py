@@ -240,15 +240,15 @@ class FindingStateTests(unittest.TestCase):
     def test_confirmed_without_any_proof_is_not_tier_v(self):
         tier, _method, reason = xf_evidence.grade(
             {"location": "query"}, {"status": "CONFIRMED", "confidence": 95})
-        self.assertEqual(tier, "A")
-        self.assertIn("no browser evidence", reason)
+        self.assertEqual(tier, "I")
+        self.assertIn("without browser_evidence", reason)
 
     def test_screenshot_without_browser_evidence_is_not_tier_v(self):
         tier, _method, reason = xf_evidence.grade(
             {"location": "query"}, {"status": "CONFIRMED", "confidence": 95,
                                     "screenshot": "s.png"})
-        self.assertEqual(tier, "A")
-        self.assertIn("no browser evidence", reason)
+        self.assertEqual(tier, "I")
+        self.assertIn("without browser_evidence", reason)
 
     def test_high_confidence_reflection_is_not_tier_v(self):
         tier, _method, _reason = xf_evidence.grade(

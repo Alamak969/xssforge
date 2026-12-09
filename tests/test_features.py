@@ -131,12 +131,13 @@ class EvidenceTests(unittest.TestCase):
     def test_blind_graded_without_candidates(self):
         results = [{"location": "query", "candidates": [], "blind_confirmed": True}]
         xf_evidence.annotate(results)
-        self.assertEqual(results[0]["tier"], "V")
+        self.assertEqual(results[0]["tier"], "A")
         self.assertEqual(results[0]["detection_method"], "oob")
 
     def test_only_poc(self):
         results = [self.result(candidates=[
-            {"status": "CONFIRMED", "confidence": 95, "name": "v"},
+            {"status": "CONFIRMED", "confidence": 95, "name": "v",
+             "browser_evidence": {"type": "canary-execution"}},
             {"status": "REFLECTED", "confidence": 45, "name": "r"}])]
         xf_evidence.annotate(results)
         self.assertEqual(xf_evidence.only_poc(results), 1)

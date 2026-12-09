@@ -52,6 +52,8 @@ import xf_inject
 import xf_import
 import xf_mass
 import xf_evidence
+import xf_filterinfer
+import xf_payloads_filtered
 import xf_session
 import xf_ai
 import xf_gadget
@@ -194,6 +196,10 @@ class Options:
     mass_dry_run: bool = False
     mass_limit: int = 0
     filter_profile: dict = field(default_factory=dict)
+    filter_infer: bool = False
+    filterinfer_profile: dict = field(default_factory=dict)
+    filter_budget: int = 160
+    filter_profile_out: str = ""
     csp_info: dict = field(default_factory=dict)
     evidence_max: int = 150
     dom_fallback: bool = False
@@ -570,6 +576,21 @@ def _context_categories(ctx):
     return cats
 
 
+_FILTERIN_CTX = {
+    "html": "html", "svg": "html", "text": "html", "css": "html",
+    "attr_dq": "attr_dq", "attr_sq": "attr_sq",
+    "attr_unquoted": "attr_unquoted", "attr_name": "attr_dq",
+    "url": "url", "script": "script_string", "script_string": "script_string",
+    "rcdata": "rcdata", "comment": "comment", "mxss": "mxss", "csti": "csti",
+}
+
+
+def _filterinfer_context(ctx):
+    if not ctx:
+        return "html"
+    return _FILTERIN_CTX.get(ctx.get("context"), "html")
+
+
 def gather_payloads(ctx, opts, csp=None):
     cats = _context_categories(ctx)
     prof = getattr(opts, "filter_profile", None) or {}
@@ -577,6 +598,20 @@ def gather_payloads(ctx, opts, csp=None):
     if csp and csp.get("present"):
         cats = xf_csp.adapt_categories(cats, csp)
     blocked_chars = xf_filter.blocked_chars(prof) if prof else set()
+    # Filter-inference profile: prepend payload strategies that structurally
+    # avoid the substrings the target was observed to reject.
+    filtered_items = []
+    infer_prof = getattr(opts, "filterinfer_profile", None) or {}
+    if infer_prof:
+        fctx = _filterinfer_context(ctx)
+        fseen = set()
+        for i, p in enumerate(xf_payloads_filtered.payloads(infer_prof, context=fctx)):
+            if not p or p in fseen:
+                continue
+            if blocked_chars and any(ch in p for ch in blocked_chars):
+                continue
+            fseen.add(p)
+            filtered_items.append(("filtered:%d" % i, p))
     corpus = []
     seen = set()
     for cat in cats:
@@ -635,11 +670,11 @@ def gather_payloads(ctx, opts, csp=None):
         if opts.payload_limit:
             execs = execs[:opts.payload_limit]
             rest = rest[:max(0, opts.payload_limit // 4)]
-        items = items + custom + execs + rest
+        items = filtered_items + items + custom + execs + rest
     elif opts.payload_limit:
-        items = items + custom + corpus[:opts.payload_limit]
+        items = filtered_items + items + custom + corpus[:opts.payload_limit]
     else:
-        items = items + custom + corpus
+        items = filtered_items + items + custom + corpus
     return items
 
 
@@ -2428,6 +2463,15 @@ def build_argparser():
                     help="send structural WAF mutations (JSON dup keys, multipart confusion, size windows)")
     ap.add_argument("--structural-pad", type=int, default=2048,
                     help="junk prefix length for structural size-window probes")
+    ap.add_argument("--filter-infer", action="store_true",
+                    help="infer which substrings the filter blocks, then order "
+                         "payloads to avoid them (implies adaptive payload order)")
+    ap.add_argument("--filter-profile", metavar="FILE", default="",
+                    help="reuse a saved --filter-infer profile (JSON)")
+    ap.add_argument("--filter-profile-out", metavar="FILE", default="",
+                    help="save the inferred filter profile as JSON")
+    ap.add_argument("--filter-budget", type=int, default=160,
+                    help="max requests spent on filter inference (default 160)")
     ap.add_argument("--min-confidence", choices=("low", "high"), default="low",
                     help="high filters reflection-only noise from reports")
     ap.add_argument("--header-sweep", action="store_true",
@@ -2876,7 +2920,17 @@ def main():
         mass_baseline=a.mass_baseline, mass_dry_run=a.mass_dry_run,
         mass_limit=a.mass_limit,
         user_agent=a.user_agent, params=a.param, raw_inject=a.raw_inject,
+        filter_infer=a.filter_infer, filterinfer_profile={},
+        filter_budget=a.filter_budget, filter_profile_out=a.filter_profile_out,
     )
+
+    if a.filter_profile:
+        try:
+            opts.filterinfer_profile = xf_filterinfer.load(a.filter_profile)
+            emit("filter : loaded profile %s" % a.filter_profile)
+        except Exception as e:
+            emit(c("filter : failed to load profile %s: %s" %
+                   (a.filter_profile, str(e)[:120]), "yellow"))
 
     if opts.mass_file:
         return xf_mass.run(opts, sys.argv[1:])
@@ -3004,6 +3058,26 @@ def main():
                 return 1
         except Exception as e:
             emit(c("auto   : fingerprint failed: %s" % str(e)[:160], "yellow"))
+
+    # Token-level filter inference: learn which substrings are rejected, then
+    # order the payload phase to avoid them. Reuses a saved profile if supplied.
+    if opts.filterinfer_profile:
+        emit(c("filter : reusing inferred profile", "cyan"))
+    elif opts.filter_infer and points:
+        emit("filter : inferring blocked substrings (%d point(s), budget %d)" %
+             (min(2, len(points)), opts.filter_budget))
+        try:
+            opts.filterinfer_profile = xf_filterinfer.infer(
+                factory, limiter, opts, points, budget=opts.filter_budget)
+            emit(c(xf_filterinfer.report(opts.filterinfer_profile), "cyan"))
+            if opts.filter_profile_out:
+                xf_filterinfer.save(opts.filterinfer_profile, opts.filter_profile_out)
+                emit(c("filter : profile saved to %s" % opts.filter_profile_out,
+                       "green"))
+        except Exception as e:
+            emit(c("filter : inference failed: %s" % str(e)[:160], "yellow"))
+    if opts.filterinfer_profile:
+        state["filter_infer_profile"] = opts.filterinfer_profile
 
     # baseline / WAF fingerprint
     fp = {"waf": [], "blocked": False, "status": 0}

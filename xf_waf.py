@@ -1,11 +1,11 @@
-"""Lightweight WAF fingerprinting and block detection."""
+"""Lightweight WAF fingerprinting, block detection and block inference."""
 import re
 
 SIGNATURES = [
-    ("Cloudflare", ["cf-ray", "cf-cache-status", "__cf_bm", "cloudflare"]),
+    ("Cloudflare", ["cf-ray", "cf-cache-status", "__cf_bm", "_cfuvid", "cloudflare"]),
     ("Akamai", ["akamai", "ak_bmsc", "bm_sz", "akamai-ghost"]),
-    ("Imperva/Incapsula", ["incap_ses", "visid_incap", "incapsula", "_incap_"]),
-    ("F5 BIG-IP", ["bigip", "ts_", "f5-", "x-wa-info"]),
+    ("Imperva/Incapsula", ["incap_ses", "visid_incap", "incapsula", "_incap_", "x-iinfo"]),
+    ("F5 BIG-IP", ["bigip", "f5-", "x-wa-info"]),
     ("AWS WAF", ["awswaf", "x-amzn-waf", "aws-waf"]),
     ("Sucuri", ["x-sucuri", "sucuri"]),
     ("ModSecurity", ["mod_security", "modsecurity", "nyob", "not acceptable"]),
@@ -13,25 +13,28 @@ SIGNATURES = [
     ("FortiWeb", ["fortiweb", "fortigate"]),
     ("Wallarm", ["wallarm"]),
     ("Azure Front Door", ["x-azure-ref", "azurefd"]),
-    ("Google Cloud Armor", ["cloud armor", "google cloud armor", "x-goog-", "gclb"]),
+    ("Google Cloud Armor", ["x-goog-cloudarmor", "x-goog-cloud-armor", "cloud armor", "gclb"]),
     ("Wordfence", ["wordfence"]),
     ("DDoS-Guard", ["ddos-guard"]),
     ("Fastly", ["fastly", "x-fastly"]),
+    ("DataDome", ["datadome", "x-dd-b", "x-datadome"]),
+    ("PerimeterX/HUMAN", ["_px", "pxhd", "perimeterx", "human security"]),
+    ("Kasada", ["kasada", "x-kasada", "ips.js"]),
+    ("Queue-it", ["queue-it", "queueit"]),
+    ("Reblaze", ["reblaze", "rbz-"]),
+    ("Signal Sciences", ["sigsc", "x-sigsc"]),
 ]
 
 BLOCK_PHRASES = [
     "access denied", "request blocked", "blocked by", "web application firewall",
     "not acceptable", "security policy", "suspicious activity", "forbidden",
-    "attention required", "bot detection",
+    "attention required", "bot detection", "malicious request", "request rejected",
 ]
 
-# Interstitial / JS-challenge pages that echo the REQUESTED URL (including our
-# canary) into their body. A naive scanner sees the canary and reports a false
-# "reflected" hit. These must be treated as blocked, never as reflections.
 CHALLENGE_TITLES = (
     "one moment, please", "just a moment", "checking your browser",
     "attention required", "verify you are human", "checking browser",
-    "cf-please-wait", "ddos protection by",
+    "cf-please-wait", "ddos protection by", "access to this page has been denied",
 )
 CHALLENGE_MARKERS = (
     "enable javascript and cookies to continue",
@@ -41,42 +44,55 @@ CHALLENGE_MARKERS = (
     "cf-browser-verification",
     "cf-challenge-running",
     "cf-please-wait",
+    "px-captcha",
+    "captcha-delivery.com",
 )
+
+STRONG_NEEDLES = {
+    "cf-ray", "cf-cache-status", "__cf_bm", "_cfuvid", "ak_bmsc", "bm_sz",
+    "incap_ses", "visid_incap", "x-sucuri", "x-amzn-waf", "awswaf", "x-azure-ref",
+    "x-wa-info", "bigip", "x-fastly", "datadome", "x-datadome", "x-dd-b",
+    "pxhd", "_px", "x-kasada", "rbz-", "x-sigsc",
+}
+
+# Status codes that are used almost exclusively to reject a request.
+BLOCK_STATUS = (403, 406, 429, 503)
+
+
+def _windows(body):
+    """Head and tail of the body: WAF banners are often appended at the end."""
+    if not body:
+        return [""]
+    if len(body) <= 20000:
+        return [body]
+    return [body[:20000], body[-5000:]]
 
 
 def is_challenge(body, status=200):
-    """Return True if body looks like a WAF/bot interstitital page rather than
-    the real application response. Such pages reflect the request URL (and the
-    canary in it) but are NOT genuine injection points."""
     if not body:
         return False
-    low = body[:12000].lower()
-    m = re.search(r"<title[^>]*>([^<]*)", low)
-    title = m.group(1).strip() if m else ""
-    if any(t in title for t in CHALLENGE_TITLES):
-        return True
-    return any(mk in low for mk in CHALLENGE_MARKERS)
-
-
-STRONG_NEEDLES = {
-    "cf-ray", "cf-cache-status", "__cf_bm", "ak_bmsc", "bm_sz", "incap_ses",
-    "visid_incap", "x-sucuri", "x-amzn-waf", "awswaf", "x-azure-ref",
-    "x-wa-info", "bigip", "x-fastly",
-}
+    for chunk in _windows(body):
+        low = chunk.lower()
+        m = re.search(r"<title[^>]*>([^<]*)", low)
+        title = m.group(1).strip() if m else ""
+        if any(t in title for t in CHALLENGE_TITLES):
+            return True
+        if any(mk in low for mk in CHALLENGE_MARKERS):
+            return True
+    return False
 
 
 def fingerprint(headers, body, status):
     hay = " ".join("%s:%s" % (k, v) for k, v in headers.items()).lower()
-    bl = (body or "")[:20000].lower()
     header_hits, body_hits, strong = [], [], False
     for name, needles in SIGNATURES:
         h = any(nd in hay for nd in needles)
-        b = (not h) and any(nd in bl for nd in needles)
         if h:
             header_hits.append(name)
-            if any(nd in hay for nd in needles if nd in STRONG_NEEDLES):
+            if any(nd in STRONG_NEEDLES for nd in needles):
                 strong = True
-        elif b:
+            continue
+        if any(nd in chunk.lower() for chunk in _windows(body) for nd in needles):
             body_hits.append(name)
     names = sorted(set(header_hits + body_hits))
     if not names:
@@ -87,18 +103,34 @@ def fingerprint(headers, body, status):
             confidence += 25
         confidence = max(0, min(97, confidence))
     challenge = is_challenge(body, status)
-    blocked = (status in (403, 406, 429, 503)
-               or any(p in bl for p in BLOCK_PHRASES) or challenge)
+    blocked = (status in BLOCK_STATUS
+               or any(p in (body or "")[:20000].lower() for p in BLOCK_PHRASES)
+               or challenge)
     return {
         "waf": names,
         "confidence": confidence,
         "confidence_reason": ("strong header signature" if strong else
-                             ("header signature" if header_hits else
-                              ("body fingerprint only" if body_hits else "no signature"))),
-        "blocked": blocked,
+                              ("header signature" if header_hits else
+                               ("body fingerprint only" if body_hits else "no signature"))),
+        "blocked": bool(blocked),
         "status": status,
         "challenge": challenge or status == 429,
     }
+
+
+def inferred_block(baseline_status, probe_status, baseline_body, probe_body):
+    """Block verdict for targets whose filter returns a bare status code.
+
+    Evidence used: baseline request succeeded, probe request was rejected by a
+    block status, probe body is (near) empty or much shorter than the baseline.
+    This is how a 403/406 with no headers and no banner is still classified as
+    'filtered' instead of 'no reflection'.
+    """
+    if probe_status not in BLOCK_STATUS:
+        return False
+    if baseline_status in BLOCK_STATUS:
+        return False  # cannot distinguish; baseline is already blocked
+    return len(probe_body or "") < max(64, int(0.2 * len(baseline_body or "")))
 
 
 def suggest_encoders(waf):
@@ -116,11 +148,13 @@ def suggest_encoders(waf):
         enc += ["utf7", "utf16le", "utf16be", "html-hex"]
     if any("aws" in n for n in names):
         enc += ["url2", "html-named", "tab"]
+    if any(n in ("datadome", "kasada", "perimeterx/human", "queue-it") for n in names):
+        enc += ["fullwidth", "html-hex", "js-unicode", "tab"]
     seen, out = set(), []
-    for name in enc:
-        if name not in seen:
-            seen.add(name)
-            out.append(name)
+    for e in enc:
+        if e not in seen:
+            seen.add(e)
+            out.append(e)
     return out
 
 
@@ -139,6 +173,8 @@ def bypass_hint(waf):
         hints.append("f5: try charset overrides and overlong UTF-8")
     if any("aws" in w for w in waf):
         hints.append("aws waf: try JSON/body placement and whitespace obfuscation")
+    if any(w in ("datadome", "kasada") for w in waf):
+        hints.append("bot-management: prefer JS-less sinks (meta refresh, svg set/animate) and slow the scan")
     if not hints:
         hints.append("generic: run with --encode all and the polyglot/waf payload sets")
     return hints
