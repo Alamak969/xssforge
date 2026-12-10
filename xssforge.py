@@ -47,6 +47,7 @@ import xf_seed
 import xf_advice
 import xf_csti
 import xf_csp
+import xf_css
 import xf_struct
 import xf_inject
 import xf_import
@@ -127,6 +128,9 @@ class Options:
     interactsh: bool = False
     interactsh_server: str = ""
     interactsh_token: str = ""
+    css_exfil: bool = False
+    css_exfil_chars: int = 8
+    css_selector_target: str = ""
     payload_limit: int = 300
     max_candidates: int = 500
     embed_shots: bool = True
@@ -1472,6 +1476,16 @@ def scan_point(point, opts, shared_state):
             extra = " tag=%s attr=%s" % (ctx.get("tag"), ctx.get("attr")) if ctx.get("attr") else (" tag=%s" % ctx.get("tag"))
         emit(c("    + reflected: %s%s" % (result["context"], extra), "green"))
 
+    if getattr(opts, "css_exfil", False) and xf_css.surface(ctx):
+        css_info = xf_css.deliver(
+            point, opts, state, result, ctx,
+            csp_info=state.get("csp"),
+            send_fn=send, limiter=state["limiter"], factory=state["factory"])
+        if css_info and css_info.get("vectors_sent") and not opts.quiet:
+            emit(c("    + css exfil: %d vector(s) (%s) on %s" % (
+                css_info["vectors_sent"], css_info["provider"],
+                css_info["surface"]), "cyan"))
+
     resp_ctype = (resp.headers.get("Content-Type") or "") if resp else ""
     if _non_executable_content_type(resp_ctype):
         result["notes"].append(
@@ -2389,6 +2403,14 @@ def build_argparser():
     ap.add_argument("--interactsh", nargs="?", const="oast.fun", default="",
                     help="auto-register with an interactsh server (default oast.fun)")
     ap.add_argument("--interactsh-token", default="", help="auth token for private interactsh server")
+    ap.add_argument("--css-exfil", action="store_true",
+                    help="test CSS injection as an OOB exfil channel (embedded "
+                         "canary; callbacks grade CALLBACK_OBSERVED, never CONFIRMED)")
+    ap.add_argument("--css-exfil-chars", type=int, default=8,
+                    help="attribute-selector exfil character budget (default 8)")
+    ap.add_argument("--css-selector-target", default="",
+                    help="element selector to exfiltrate via CSS attribute selectors "
+                         "(e.g. 'input')")
     ap.add_argument("--browser", action="store_true")
     ap.add_argument("--headed", action="store_true",
                     help="show a visible browser window (requires a display / Xvfb)")
@@ -2743,6 +2765,7 @@ def main():
         a.header_sweep = True
         a.cookie_sweep = True
         a.param_mine = True
+        a.css_exfil = True
         if not a.encode:
             a.encode = "all"
     if a.full:
@@ -2966,6 +2989,8 @@ def main():
         interactsh=bool(a.interactsh),
         interactsh_server=(a.interactsh if isinstance(a.interactsh, str) and a.interactsh != "oast.fun" else ""),
         interactsh_token=a.interactsh_token,
+        css_exfil=bool(a.css_exfil), css_exfil_chars=a.css_exfil_chars,
+        css_selector_target=a.css_selector_target,
         payload_limit=a.payload_limit, max_candidates=a.max_candidates,
         embed_shots=a.embed_shots,
         auto=a.auto, auto_probes=a.auto_probes, auto_points=a.auto_points,
@@ -3334,9 +3359,25 @@ def main():
         emit("oob    : waiting %.1fs for blind callbacks..." % opts.oob_wait)
         deadline = time.time() + opts.oob_wait
         pending = {r.get("oob_token"): r for r in results if r.get("oob_token")}
+        for r in results:
+            tok = (r.get("css_exfil") or {}).get("token")
+            if tok:
+                pending[tok] = r
         while time.time() < deadline and pending:
             if state.get("collab"):
                 for tok, r in list(pending.items()):
+                    css = r.get("css_exfil") or {}
+                    if css.get("token") == tok:
+                        if css.get("provider") != "collaborator":
+                            continue
+                        hits = state["collab"].hits_for(tok)
+                        if hits and xf_css.absorb(r, hits):
+                            emit(c("    [CSS EXFIL OBSERVED] %s %s chars=%s "
+                                   "(collaborator)" % (
+                                       r.get("param"), tok,
+                                       css.get("chars_leaked") or "-"), "green"))
+                            del pending[tok]
+                        continue
                     if r.get("oob_provider") not in (None, "collaborator"):
                         continue
                     hits = state["collab"].hits_for(tok)
@@ -3349,6 +3390,18 @@ def main():
             if ish and ish.available:
                 ish.poll()
                 for tok, r in list(pending.items()):
+                    css = r.get("css_exfil") or {}
+                    if css.get("token") == tok:
+                        if css.get("provider") != "interactsh":
+                            continue
+                        hits = ish.hits_for(tok)
+                        if hits and xf_css.absorb(r, hits):
+                            emit(c("    [CSS EXFIL OBSERVED] %s %s chars=%s "
+                                   "(interactsh)" % (
+                                       r.get("param"), tok,
+                                       css.get("chars_leaked") or "-"), "green"))
+                            del pending[tok]
+                        continue
                     if r.get("oob_provider") != "interactsh":
                         continue
                     hits = ish.hits_for(tok)
@@ -3431,6 +3484,10 @@ def main():
                              "external" if opts.blind else "none"),
                 "note": "CALLBACK_OBSERVED is not browser-confirmed execution.",
             },
+            "css_exfil": dict(xf_css.meta(results),
+                              enabled=bool(getattr(opts, "css_exfil", False)),
+                              note="CSS exfil callbacks prove a fetched "
+                                   "stylesheet, never script execution."),
             "scan": {
                 "started": (time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                           time.gmtime(state["scan_started"]))

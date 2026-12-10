@@ -25,6 +25,8 @@ def detection_method(result, cand):
     status = (cand.get("status") or "").upper()
     loc = (result.get("location") or "").lower()
     name = str(cand.get("name") or "")
+    if cand.get("css_exfil"):
+        return "css-exfil"
     if result.get("blind_confirmed") or status == "BLIND":
         return "oob"
     if loc == "libscan":
@@ -61,10 +63,20 @@ def grade(result, cand):
         # Status without proof is a defect upstream: surface it, never upgrade it.
         return ("I", method,
                 "status CONFIRMED without browser_evidence (inconsistent finding)")
+    if cand.get("css_exfil") and (status == "BLIND" or result.get("blind_confirmed")):
+        return ("A", method,
+                "CSS exfil callback observed; proves attacker CSS was fetched, "
+                "never browser-confirmed script execution")
     if status == "BLIND" or result.get("blind_confirmed"):
         return ("A", method,
                 "out-of-band interaction observed; non-JS fetch/preview causes "
                 "possible, browser execution not established")
+    if cand.get("css_exfil"):
+        if str(cand.get("grade_cap") or "").upper() == "I":
+            return ("I", method,
+                    "CSS injection blocked by CSP; no exfil channel available")
+        return ("R", method,
+                "CSS injection reflected; no exfil callback observed")
     if conf >= 90:
         return "A", method, "high-confidence context evidence; execution not proven"
     if loc == "libscan":

@@ -120,6 +120,15 @@ def analyze(headers=None, body=""):
             hashes.append(token)
         elif _is_host(token):
             hosts.append(token)
+    style_src = list(directives.get("style-src") or directives.get("default-src") or [])
+    style_src_elem = list(directives.get("style-src-elem") or [])
+    style_src_attr = list(directives.get("style-src-attr") or [])
+    style_hosts = [t for t in (style_src + style_src_elem + style_src_attr)
+                   if _is_host(t)]
+    low_style = [v.lower() for v in style_src]
+    low_style_elem = [v.lower() for v in style_src_elem]
+    low_style_attr = [v.lower() for v in style_src_attr]
+    style_unsafe_inline = "'unsafe-inline'" in low_style
     base_uri = directives.get("base-uri", [])
     object_src = directives.get("object-src", [])
     allows_data = any(t in ("data:", "'data:'") for t in low_script)
@@ -159,6 +168,11 @@ def analyze(headers=None, body=""):
         "policies": policies,
         "directives": directives,
         "script_src": script,
+        "style_src": style_src,
+        "style_src_elem": style_src_elem,
+        "style_src_attr": style_src_attr,
+        "style_hosts": style_hosts,
+        "style_unsafe_inline": style_unsafe_inline,
         "nonce": nonce,
         "hashes": hashes,
         "hosts": hosts,
@@ -174,6 +188,56 @@ def analyze(headers=None, body=""):
         "hardened": hardened,
         "verdict": verdict,
     }
+
+
+def css_exfil_feasible(info):
+    """Decide whether CSS injection can reach an external OOB host.
+
+    Returns a dict:
+      feasible  any exfil shape may work
+      shape_a   direct @import/background fetch from the injected CSS
+      shape_b   attribute-selector exfiltration (needs inline <style>)
+      grade_cap tier cap applied when grading hits ("" = no cap)
+      reason    human-readable rationale
+    """
+    if not info or not info.get("present"):
+        return {"feasible": True, "shape_a": True, "shape_b": True,
+                "grade_cap": "", "reason": "no CSP: inline styles and external fetches allowed"}
+
+    style = [str(v).lower() for v in (info.get("style_src") or [])]
+    elem = [str(v).lower() for v in (info.get("style_src_elem") or [])]
+    attr = [str(v).lower() for v in (info.get("style_src_attr") or [])]
+    hosts = info.get("style_hosts") or []
+    has_style_policy = bool(style or elem or attr)
+
+    def inline_ok(tokens):
+        return (not tokens) or ("'unsafe-inline'" in tokens)
+
+    # style-src-attr / style-src-elem split policies override the generic one.
+    inline_attr = inline_ok(attr) if attr else inline_ok(style)
+    inline_elem = inline_ok(elem) if elem else inline_ok(style)
+    external_denied = bool(style or elem) and not hosts and any(
+        t in ("'none'", "'self'") for t in (style + elem))
+
+    if inline_attr and inline_elem and (hosts or not external_denied):
+        return {"feasible": True, "shape_a": True, "shape_b": True,
+                "grade_cap": "",
+                "reason": "style-src allows inline styles and external fetches"}
+
+    if inline_attr or inline_elem:
+        # Inline CSS is accepted but no external host is whitelisted.
+        return {"feasible": True, "shape_a": False,
+                "shape_b": inline_elem and not external_denied,
+                "grade_cap": "A",
+                "reason": "inline style accepted but external style fetch denied by CSP"}
+
+    if has_style_policy:
+        return {"feasible": False, "shape_a": False, "shape_b": False,
+                "grade_cap": "I",
+                "reason": "CSP forbids inline styles; CSS injection blocked"}
+
+    return {"feasible": True, "shape_a": True, "shape_b": True,
+            "grade_cap": "", "reason": "no style-src restriction"}
 
 
 def adapt_categories(categories, info):

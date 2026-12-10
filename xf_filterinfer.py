@@ -39,7 +39,8 @@ TOKENS = [
     ("handler-onerror-eq", "onerror="), ("handler-onfocus-eq", "onfocus="),
     ("scheme-js", "javascript:"), ("scheme-data", "data:"),
     ("comment-open", "<!--"), ("comment-close", "-->"), ("srcdoc", "srcdoc="),
-    ("style-eq", "style="), ("csti-moustache", "{{"), ("template-dollar", "${"),
+    ("style-eq", "style="), ("style-url", "url("),
+    ("at-import", "@import"), ("csti-moustache", "{{"), ("template-dollar", "${"),
 ]
 
 # Tokens worth combining: the building blocks of the classic signatures.

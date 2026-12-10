@@ -151,8 +151,18 @@ def annotate(results, verifier=None):
                 cand["verification_reason"] = "browser canary execution proof"
             elif status == "BLIND":
                 cand["verification"] = FINDING_CALLBACK
-                cand["verification_reason"] = _default_reason(cand, verifier)
+                if cand.get("css_exfil") and cand.get("verification_reason"):
+                    # Keep the CSS-exfil-specific explanation (proof of a fetched
+                    # stylesheet, not of script execution).
+                    pass
+                else:
+                    cand["verification_reason"] = _default_reason(cand, verifier)
                 cand.setdefault("callback_evidence", callback_evidence(r))
+            elif cand.get("css_exfil"):
+                cand["verification"] = FINDING_CANDIDATE
+                cand["verification_reason"] = (
+                    cand.get("verification_reason")
+                    or "CSS injection candidate; exfil not observed")
             else:
                 cand["verification"] = FINDING_NOT_VERIFIED
                 cand["verification_reason"] = _default_reason(cand, verifier)
