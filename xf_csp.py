@@ -129,6 +129,7 @@ def analyze(headers=None, body=""):
     low_style_elem = [v.lower() for v in style_src_elem]
     low_style_attr = [v.lower() for v in style_src_attr]
     style_unsafe_inline = "'unsafe-inline'" in low_style
+    img_src = list(directives.get("img-src") or directives.get("default-src") or [])
     base_uri = directives.get("base-uri", [])
     object_src = directives.get("object-src", [])
     allows_data = any(t in ("data:", "'data:'") for t in low_script)
@@ -173,6 +174,7 @@ def analyze(headers=None, body=""):
         "style_src_attr": style_src_attr,
         "style_hosts": style_hosts,
         "style_unsafe_inline": style_unsafe_inline,
+        "img_src": img_src,
         "nonce": nonce,
         "hashes": hashes,
         "hosts": hosts,
@@ -190,54 +192,79 @@ def analyze(headers=None, body=""):
     }
 
 
+def _external_allowed(tokens):
+    """True when a directive's source list permits an arbitrary remote host."""
+    low = [str(t).lower() for t in (tokens or [])]
+    if not low:
+        return True
+    if any(t in ("*", "http:", "https:") for t in low):
+        return True
+    return any(_is_host(t) for t in low)
+
+
 def css_exfil_feasible(info):
     """Decide whether CSS injection can reach an external OOB host.
 
+    Shape gating follows the browser's fetch rules:
+      import    @import -> style-src (needs inline CSS *and* a remote host)
+      fetch     background:url(...) -> img-src
+      selector  attribute-selector background -> img-src, needs inline <style>
+
     Returns a dict:
-      feasible  any exfil shape may work
-      shape_a   direct @import/background fetch from the injected CSS
-      shape_b   attribute-selector exfiltration (needs inline <style>)
-      grade_cap tier cap applied when grading hits ("" = no cap)
-      reason    human-readable rationale
+      feasible      any exfil shape may work
+      shape_import  @import vector viable
+      shape_fetch   background:url() vector viable
+      shape_b       attribute-selector exfiltration viable
+      shape_a       alias for shape_import (backward compatibility)
+      grade_cap     tier cap applied when grading hits ("" = no cap)
+      reason        human-readable rationale
     """
     if not info or not info.get("present"):
-        return {"feasible": True, "shape_a": True, "shape_b": True,
-                "grade_cap": "", "reason": "no CSP: inline styles and external fetches allowed"}
+        return {"feasible": True, "shape_import": True, "shape_fetch": True,
+                "shape_b": True, "shape_a": True, "grade_cap": "",
+                "reason": "no CSP: inline styles and external fetches allowed"}
 
     style = [str(v).lower() for v in (info.get("style_src") or [])]
     elem = [str(v).lower() for v in (info.get("style_src_elem") or [])]
     attr = [str(v).lower() for v in (info.get("style_src_attr") or [])]
-    hosts = info.get("style_hosts") or []
-    has_style_policy = bool(style or elem or attr)
+    img = [str(v).lower() for v in (info.get("img_src") or [])]
 
     def inline_ok(tokens):
         return (not tokens) or ("'unsafe-inline'" in tokens)
 
-    # style-src-attr / style-src-elem split policies override the generic one.
-    inline_attr = inline_ok(attr) if attr else inline_ok(style)
-    inline_elem = inline_ok(elem) if elem else inline_ok(style)
-    external_denied = bool(style or elem) and not hosts and any(
-        t in ("'none'", "'self'") for t in (style + elem))
+    # style-src-elem/-attr split policies override the generic style-src.
+    elem_tokens = elem if elem else style
+    attr_tokens = attr if attr else style
+    inline_elem = inline_ok(elem_tokens)
+    inline_attr = inline_ok(attr_tokens)
 
-    if inline_attr and inline_elem and (hosts or not external_denied):
-        return {"feasible": True, "shape_a": True, "shape_b": True,
-                "grade_cap": "",
-                "reason": "style-src allows inline styles and external fetches"}
+    # A remote stylesheet import needs an allowed remote source, not just
+    # 'unsafe-inline'.
+    style_external = _external_allowed(elem_tokens)
+    # background:url() and selector exfil are image fetches.
+    img_external = _external_allowed(img)
 
-    if inline_attr or inline_elem:
-        # Inline CSS is accepted but no external host is whitelisted.
-        return {"feasible": True, "shape_a": False,
-                "shape_b": inline_elem and not external_denied,
-                "grade_cap": "A",
-                "reason": "inline style accepted but external style fetch denied by CSP"}
+    shape_import = bool(inline_elem and style_external)
+    shape_fetch = bool((inline_elem or inline_attr) and img_external)
+    shape_b = bool(inline_elem and img_external)
+    feasible = shape_import or shape_fetch or shape_b
 
-    if has_style_policy:
-        return {"feasible": False, "shape_a": False, "shape_b": False,
-                "grade_cap": "I",
-                "reason": "CSP forbids inline styles; CSS injection blocked"}
+    if not feasible:
+        cap, reason = "I", ("CSP forbids inline styles and/or external fetches; "
+                            "CSS exfil blocked")
+    elif shape_import and shape_fetch and shape_b:
+        cap, reason = "", "CSP allows inline CSS and the required fetches"
+    else:
+        cap = "A"
+        dead = [name for name, ok in (("import", shape_import),
+                                      ("fetch", shape_fetch),
+                                      ("selector", shape_b)) if not ok]
+        reason = "CSP blocks some shapes: %s" % ", ".join(dead)
 
-    return {"feasible": True, "shape_a": True, "shape_b": True,
-            "grade_cap": "", "reason": "no style-src restriction"}
+    return {"feasible": feasible, "shape_import": shape_import,
+            "shape_fetch": shape_fetch, "shape_b": shape_b,
+            "shape_a": shape_import, "grade_cap": cap, "reason": reason,
+            "style_external": style_external, "img_external": img_external}
 
 
 def adapt_categories(categories, info):

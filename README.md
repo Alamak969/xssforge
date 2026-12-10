@@ -328,9 +328,13 @@ reports; the raw collaborator/interactsh records remain in `blind_hits`.
 CSS injection (`--css-exfil`) reuses the same OOB providers. When a reflection
 lands in a `style=""` attribute or a `<style>` block, shape A (`@import` /
 `background:url(...)`) and shape B (`input[value^="a"]{background:url(...)}`,
-via `--css-selector-target`) payloads embed a per-scan canary. `style-src`
-analysis in `xf_csp.css_exfil_feasible()` decides which shapes are viable and
-may cap the grade; a callback proves a fetched stylesheet only, so it grades
+via `--css-selector-target`) payloads embed a per-scan canary.
+`xf_csp.css_exfil_feasible()` gates each shape by the directive that actually
+applies: `@import` by `style-src` (inline CSS *and* a remote stylesheet
+source), `background:url(...)` and selector exfil by `img-src`; a blocked shape
+is skipped and may cap the grade. With `--browser` the injected page is
+rendered once so reflected CSS can produce a real callback. A callback proves a
+fetched stylesheet only, so it grades
 `CALLBACK_OBSERVED` (tier A) and never `CONFIRMED`. Without an OOB provider the
 vectors still fire against an inert host and the finding is an explicit
 candidate with the reason recorded. `meta.css_exfil` summarizes provider,

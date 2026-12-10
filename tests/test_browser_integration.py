@@ -22,6 +22,7 @@ from urllib.request import urlopen
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import xf_browser
+import xf_css
 import xf_dom
 import xf_points
 import xf_verify
@@ -175,6 +176,102 @@ class BrowserIntegrationTests(unittest.TestCase):
         self.assertFalse(vr["hit"], vr.get("detail"))
         entry = X.set_verification({}, vr)
         self.assertEqual(entry["verification"], xf_verify.FINDING_NOT_VERIFIED)
+
+    # -- event-dispatch fixtures -----------------------------------------
+    def test_click_fixture_confirms(self):
+        token = "zq" + secrets.token_hex(6)
+        vr = self.verify("/click", "alert('%s')" % token, token)
+        self.assertTrue(vr["hit"], vr.get("detail"))
+
+    def test_focus_fixture_confirms(self):
+        token = "zq" + secrets.token_hex(6)
+        vr = self.verify("/focus", "alert('%s')" % token, token)
+        self.assertTrue(vr["hit"], vr.get("detail"))
+
+    def test_focus_manual_requires_dispatch(self):
+        token = "zq" + secrets.token_hex(6)
+        vr = self.verify("/focus_manual", "alert('%s')" % token, token)
+        self.assertTrue(vr["hit"], vr.get("detail"))
+
+    def test_hover_fixture_confirms(self):
+        token = "zq" + secrets.token_hex(6)
+        vr = self.verify("/hover", "alert('%s')" % token, token)
+        self.assertTrue(vr["hit"], vr.get("detail"))
+
+    def test_js_href_needs_trusted_click(self):
+        token = "zq" + secrets.token_hex(6)
+        vr = self.pool.verify(self.point("/js_href", token), token, token, "",
+                              reuse_token=True)
+        self.assertTrue(vr["hit"], vr.get("detail"))
+
+    def test_click_escaped_never_confirms(self):
+        token = "zq" + secrets.token_hex(6)
+        payload = "</script><img src=x onerror=alert('%s')>" % token
+        vr = self.verify("/click_escaped", payload, token)
+        self.assertFalse(vr["hit"], vr.get("detail"))
+
+    # -- CSS exfiltration fixtures ---------------------------------------
+    def _collab(self):
+        import xf_oob
+        port = free_port()
+        collab = xf_oob.Collaborator(self.base.split("//")[1].split(":")[0],
+                                     port, public_url="http://127.0.0.1:%d" % port)
+        collab.start()
+        self.addCleanup(collab.stop)
+        return collab
+
+    def test_css_pair_selector_exfil_callback(self):
+        collab = self._collab()
+        token = collab.new_token("css")
+        target = {"tag": "input", "name": "csrf_token", "id": "",
+                  "attr": "value", "label": "csrf", "sensitive": True}
+        vector = xf_css.selector_vector(target, collab.public_url, token,
+                                        charset="t", kind="block")
+        self.pool.verify(self.point("/css_pair", vector.payload), vector.payload,
+                         token, "", reuse_token=True)
+        hits = collab.wait(token, timeout=5)
+        self.assertTrue(xf_css.is_hit(vector, hits))
+        self.assertEqual(xf_css.leaked(vector, hits), "t")
+
+    def test_css_csp_img_blocks_background_fetch(self):
+        collab = self._collab()
+        token = collab.new_token("css")
+        vectors = xf_css.fetch_vectors("block", collab.public_url, token)
+        bg = next(v for v in vectors if v.name == "fetch-bg")
+        self.pool.verify(self.point("/css_csp_img", bg.payload), bg.payload,
+                         token, "", reuse_token=True)
+        self.assertEqual(collab.wait(token, timeout=3), [])
+
+    def test_css_csp_import_allows_import_only(self):
+        collab = self._collab()
+        token = collab.new_token("css")
+        vectors = xf_css.fetch_vectors("block", collab.public_url, token)
+        imp = next(v for v in vectors if v.shape == "import")
+        bg = next(v for v in vectors if v.name == "fetch-bg")
+        self.pool.verify(self.point("/css_csp_import", imp.payload), imp.payload,
+                         token, "", reuse_token=True)
+        self.assertTrue(xf_css.is_hit(imp, collab.wait(token, timeout=5)))
+        token2 = collab.new_token("css")
+        bg2 = xf_css.fetch_vectors("block", collab.public_url, token2)
+        bg2 = next(v for v in bg2 if v.name == "fetch-bg")
+        self.pool.verify(self.point("/css_csp_import", bg2.payload), bg2.payload,
+                         token2, "", reuse_token=True)
+        self.assertEqual(collab.wait(token2, timeout=3), [])
+
+    def test_css_sanitized_falls_back_to_fetch(self):
+        collab = self._collab()
+        token = collab.new_token("css")
+        vectors = xf_css.fetch_vectors("block", collab.public_url, token)
+        imp = next(v for v in vectors if v.shape == "import")
+        self.pool.verify(self.point("/css_sanitized", imp.payload), imp.payload,
+                         token, "", reuse_token=True)
+        self.assertEqual(collab.wait(token, timeout=3), [])
+        token2 = collab.new_token("css")
+        bg = next(v for v in xf_css.fetch_vectors("block", collab.public_url, token2)
+                  if v.name == "fetch-bg")
+        self.pool.verify(self.point("/css_sanitized", bg.payload), bg.payload,
+                         token2, "", reuse_token=True)
+        self.assertTrue(xf_css.is_hit(bg, collab.wait(token2, timeout=5)))
 
 
 if __name__ == "__main__":

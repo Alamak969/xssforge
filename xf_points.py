@@ -8,6 +8,8 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse, quote
 
 import requests
 
+import xf_context
+
 DEFAULT_METHOD = "GET"
 
 
@@ -25,6 +27,115 @@ class Point:
 
     def signature(self):
         return (self.location, self.method, self.url, self.name, self.path, self.template)
+
+
+# ---------------------------------------------------------------------------
+# CSS reflection / leak-target inspection
+# ---------------------------------------------------------------------------
+
+_ATTR_PAIR_RE = re.compile(
+    r"([^\s=/>]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+)))?")
+_TAG_RE = re.compile(r"<([a-zA-Z][\w:-]*)([^>]*)>")
+_SENSITIVE_RE = re.compile(
+    r"(csrf|xsrf|token|secret|session|state|password|passwd|auth|api[-_]?key|"
+    r"nonce|otp|pin|card|ssn|email|username|user)", re.I)
+
+
+def _parse_attrs(fragment):
+    attrs = {}
+    for m in _ATTR_PAIR_RE.finditer(fragment or ""):
+        name = m.group(1).lower()
+        value = next((g for g in m.groups()[1:] if g is not None), "")
+        attrs[name] = value
+    return attrs
+
+
+def _tag_at(body, idx):
+    start = body.rfind("<", 0, max(0, idx))
+    end = body.find(">", idx)
+    if start < 0 or end < 0:
+        return "", {}
+    frag = body[start:end + 1]
+    m = re.match(r"<\s*([a-zA-Z0-9:_-]+)", frag)
+    if not m:
+        return "", {}
+    return m.group(1).lower(), _parse_attrs(frag[m.end():])
+
+
+def css_reflection_kind(body, token):
+    """Describe how a reflected token lands in CSS.
+
+    kind:
+      block   raw text inside <style>...</style>
+      inline  inside a style="" attribute
+      attr    inside another element's attribute value (a leak target, not a
+              CSS sink)
+    ctx carries the details payload generation needs: in_comment / in_value /
+    quote. element carries tag/name/id/attr for the attr case.
+    """
+    info = {"kind": "", "ctx": {}, "element": {}, "offset": -1}
+    if not body or not token:
+        return info
+    ctx, idx = xf_context.classify(body, token)
+    if not ctx or idx < 0:
+        return info
+    info["offset"] = idx
+    kind = (ctx.get("context") or "")
+    if kind == "css":
+        if (ctx.get("tag") or "").lower() == "style" and not (ctx.get("attr") or ""):
+            prefix = body[:idx]
+            in_comment = prefix.rfind("/*") > prefix.rfind("*/")
+            info["kind"] = "block"
+            info["ctx"] = {"in_comment": in_comment}
+        else:
+            prefix = body[:idx]
+            m = re.search(r"style\s*=\s*([\"'])([^\"']*)$", prefix, re.I | re.S)
+            seg = m.group(2) if m else ""
+            seg = seg.rsplit(";", 1)[-1]
+            quote = ('double' if ctx.get("quote") == '"' else
+                     'single' if ctx.get("quote") == "'" else "")
+            info["kind"] = "inline"
+            info["ctx"] = {"in_value": ":" in seg, "quote": quote}
+        return info
+    if kind in ("attr_dq", "attr_sq", "attr_unquoted"):
+        tag, attrs = _tag_at(body, idx)
+        info["kind"] = "attr"
+        info["ctx"] = {"quote": ('double' if kind == "attr_dq" else
+                                 'single' if kind == "attr_sq" else "")}
+        info["element"] = {
+            "tag": tag or (ctx.get("tag") or "").lower(),
+            "name": attrs.get("name", ""),
+            "id": attrs.get("id", ""),
+            "attr": (ctx.get("attr") or "").lower(),
+        }
+    return info
+
+
+def css_targets(html):
+    """Find non-empty value-bearing elements usable as CSS leak targets.
+
+    These are selectors to read, not injection sinks: attribute-selector exfil
+    can extract their values without the injection point being a style sink.
+    """
+    out, seen = [], set()
+    for m in _TAG_RE.finditer(html or ""):
+        tag = m.group(1).lower()
+        attrs = _parse_attrs(m.group(2))
+        value = attrs.get("value") or ""
+        if not value:
+            continue
+        name = attrs.get("name") or attrs.get("id") or ""
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        blob = " ".join((name, attrs.get("id", ""), tag))
+        out.append({
+            "tag": tag, "name": name, "id": attrs.get("id", ""),
+            "attr": "value", "value": value,
+            "label": name,
+            "sensitive": bool(_SENSITIVE_RE.search(blob)),
+        })
+    return out
 
 
 # ---------------------------------------------------------------------------

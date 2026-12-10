@@ -29,6 +29,21 @@ INDEX = """<html><body><h1>xssforge local lab</h1><ul>
 <li><a href="/domhash">/domhash</a> - location.hash -> innerHTML</li>
 <li><a href="/comment?q=hi">/comment?q=</a> - HTML comment</li>
 <li><a href="/style?q=hi">/style?q=</a> - CSS context</li>
+<li><a href="/css_inline?q=red">/css_inline?q=</a> - style="color:{}"</li>
+<li><a href="/css_inline_empty?q=color:red">/css_inline_empty?q=</a> - style="{}"</li>
+<li><a href="/css_block?q=.a{color:red}">/css_block?q=</a> - raw inside &lt;style&gt;</li>
+<li><a href="/css_comment?q=x">/css_comment?q=</a> - inside CSS comment (needs */)</li>
+<li><a href="/css_pair?q=.a{color:red}">/css_pair?q=</a> - style sink + leak targets</li>
+<li><a href="/css_pair_multi?q=.a{color:red}">/css_pair_multi?q=</a> - multi-round leak</li>
+<li><a href="/css_sanitized?q=x">/css_sanitized?q=</a> - strips @import, keeps url()</li>
+<li><a href="/css_csp_img?q=x">/css_csp_img?q=</a> - CSP img-src 'none' (fetch dead)</li>
+<li><a href="/css_csp_import?q=x">/css_csp_import?q=</a> - CSP allows &#64;import only</li>
+<li><a href="/click?q=x">/click?q=</a> - onclick handler (needs click)</li>
+<li><a href="/focus?q=x">/focus?q=</a> - onfocus + autofocus</li>
+<li><a href="/focus_manual?q=x">/focus_manual?q=</a> - onfocus, no autofocus</li>
+<li><a href="/hover?q=x">/hover?q=</a> - onmouseover (needs dispatch)</li>
+<li><a href="/js_href?q=x">/js_href?q=</a> - javascript: URL (trusted click)</li>
+<li><a href="/click_escaped?q=x">/click_escaped?q=</a> - negative: escaped, no alert</li>
 <li><a href="/textarea?q=hi">/textarea?q=</a> - RCDATA</li>
 <li><a href="/json?q=hi">/json?q=</a> - JSON response</li>
 <li><a href="/form">/form</a> - POST form</li>
@@ -144,6 +159,83 @@ class H(BaseHTTPRequestHandler):
                            status=403, extra={"Server": "dx-waf/1.0"})
             else:
                 self._send("<html><body><div>%s</div></body></html>" % v)
+
+        # ---- CSS exfiltration fixtures -------------------------------------
+        elif p == "/css_inline":
+            self._send('<html><body><div style="color:%s">x</div></body></html>' % v)
+        elif p == "/css_inline_empty":
+            self._send('<html><body><div style="%s">x</div></body></html>' % v)
+        elif p == "/css_block":
+            self._send("<html><head><style>%s</style></head><body>x</body></html>" % v)
+        elif p == "/css_comment":
+            self._send("<html><head><style>/* %s */ body{color:red}</style>"
+                       "</head><body>x</body></html>" % v)
+        elif p == "/css_pair":
+            # One CSS sink (q -> <style>) plus two sensitive leak targets,
+            # so a single scan can prove selector exfiltration.
+            self._send(
+                '<html><head><style>%s</style></head><body>'
+                '<form action="/x" method="post">'
+                # type=hidden/display:none elements never fetch background
+                # images, so keep the leak target rendered but offscreen.
+                '<input type="text" name="csrf_token" value="tok-abc123" '
+                'style="position:absolute;left:-9999px">'
+                '<input type="text" name="username" value="alice">'
+                '</form><p>ok</p></body></html>' % v)
+        elif p == "/css_pair_multi":
+            # Three distinct first characters (a/b/c) so the multi-round
+            # prefix attack has an unambiguous answer per round.
+            self._send(
+                '<html><head><style>%s</style></head><body>'
+                '<input type="text" name="csrf_token" value="alpha1" '
+                'style="position:absolute;left:-9999px">'
+                '<input type="text" name="state" value="bravo2" '
+                'style="position:absolute;left:-9999px">'
+                '<input type="text" name="session_key" value="charlie3" '
+                'style="position:absolute;left:-9999px">'
+                '</body></html>' % v)
+        elif p == "/css_sanitized":
+            # @import is stripped, background:url() survives: payload ordering
+            # must fall back from shape "import" to shape "fetch".
+            css = v.replace("@import", "").replace("@IMPORT", "")
+            self._send("<html><head><style>%s</style></head><body>x</body></html>" % css)
+        elif p == "/css_csp_img":
+            # Inline CSS allowed, all images blocked: background url() and
+            # selector exfiltration cannot fetch; @import is style-src gated.
+            self._send("<html><head><style>%s</style></head><body>x</body></html>" % v,
+                       extra={"Content-Security-Policy":
+                              "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'"})
+        elif p == "/css_csp_import":
+            # External stylesheets allowed, images blocked: @import can fetch,
+            # background url() cannot.
+            self._send("<html><head><style>%s</style></head><body>x</body></html>" % v,
+                       extra={"Content-Security-Policy":
+                              "default-src 'none'; style-src * 'unsafe-inline'; img-src 'none'"})
+
+        # ---- click / focus / hover execution fixtures ----------------------
+        elif p == "/click":
+            self._send('<html><body><button id="c" onclick="%s">go</button>'
+                       '</body></html>' % v)
+        elif p == "/focus":
+            self._send('<html><body><input id="i" autofocus onfocus="%s">'
+                       '</body></html>' % v)
+        elif p == "/focus_manual":
+            # No autofocus: the oracle must dispatch focus() itself.
+            self._send('<html><body><input id="i" onfocus="%s"></body></html>' % v)
+        elif p == "/hover":
+            self._send('<html><body><div id="d" onmouseover="%s">hover</div>'
+                       '</body></html>' % v)
+        elif p == "/js_href":
+            # Chrome ignores synthetic el.click() for javascript: URLs without
+            # user activation; this fixture only confirms with a trusted click.
+            self._send('<html><body><a id="a" href="javascript:alert(\'%s\')">x</a>'
+                       '</body></html>' % (v or "1"))
+        elif p == "/click_escaped":
+            # Negative: the value is HTML-escaped and only reaches document.title,
+            # so no dialog can ever fire even when the button is clicked.
+            self._send('<html><body><button id="c" onclick="handle(\'%s\')">go</button>'
+                       '<script>function handle(x){document.title=x}</script>'
+                       '</body></html>' % html.escape(v, quote=True))
         else:
             self.send_error(404)
 

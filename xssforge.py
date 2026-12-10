@@ -1480,7 +1480,8 @@ def scan_point(point, opts, shared_state):
         css_info = xf_css.deliver(
             point, opts, state, result, ctx,
             csp_info=state.get("csp"),
-            send_fn=send, limiter=state["limiter"], factory=state["factory"])
+            send_fn=send, limiter=state["limiter"], factory=state["factory"],
+            browser=state.get("browser"))
         if css_info and css_info.get("vectors_sent") and not opts.quiet:
             emit(c("    + css exfil: %d vector(s) (%s) on %s" % (
                 css_info["vectors_sent"], css_info["provider"],
