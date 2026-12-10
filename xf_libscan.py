@@ -5,8 +5,6 @@ Detects JS libraries and their versions from:
   2. JS file content banners (/*! jQuery v3.4.0 */, AngularJS v1.7.7, ...)
   3. browser global version properties (jQuery.fn.jquery, angular.version.full, ...)
 
-Compares detected versions against a bundled DB of XSS-relevant advisories,
-similar in spirit to XSStrike's retireJS integration / retire.js.
 
 Usage: enabled with --libscan (or automatically with --all).
 """
