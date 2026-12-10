@@ -593,6 +593,37 @@ def _filterinfer_context(ctx):
 
 _WORDLIST_CACHE = {}
 
+# Curated per-context vectors. These are tried before the bulk corpus so the
+# highest-signal, context-appropriate payloads reach the target first.
+_WORDLIST_BY_CONTEXT = {
+    "html": ["context-html.txt", "context-breakout.txt"],
+    "svg": ["context-html.txt"],
+    "text": ["context-html.txt"],
+    "rcdata": ["context-breakout.txt", "context-html.txt"],
+    "comment": ["context-breakout.txt", "context-html.txt"],
+    "mxss": ["context-breakout.txt", "context-html.txt"],
+    "css": ["context-html.txt"],
+    "json": ["context-html.txt"],
+    "script": ["context-script.txt"],
+    "script_string": ["context-script.txt"],
+    "csti": ["context-script.txt"],
+    "url": ["context-url.txt"],
+    "attr_dq": ["context-attribute.txt"],
+    "attr_sq": ["context-attribute.txt"],
+    "attr_unquoted": ["context-attribute.txt"],
+    "attr_name": ["context-attribute.txt"],
+}
+
+
+def _context_wordlists(ctx, filter_profile=None, infer_profile=None):
+    """Bundled wordlists to prepend for this sink context (+ WAF list when a
+    filter/WAF was fingerprinted)."""
+    context = (ctx or {}).get("context") or "html"
+    files = list(_WORDLIST_BY_CONTEXT.get(context, ["context-html.txt"]))
+    if filter_profile or infer_profile:
+        files.append("waf-bypass.txt")
+    return files
+
 
 def load_wordlist(name):
     """Load a bundled wordlists/<name> file (cached, blank/duplicate lines skipped)."""
@@ -649,6 +680,18 @@ def gather_payloads(ctx, opts, csp=None):
                 continue
             fseen.add(p)
             filtered_items.append(("filtered:%d" % i, p))
+    # Curated per-context wordlists: small, high-signal vectors tried before
+    # the bulk corpus (and the WAF list when a filter/WAF was fingerprinted).
+    wordlist_items = []
+    wseen = set()
+    for wname in _context_wordlists(ctx, prof, infer_prof):
+        for i, p in enumerate(load_wordlist(wname)):
+            if not p or p in wseen:
+                continue
+            if blocked_chars and any(ch in p for ch in blocked_chars):
+                continue
+            wseen.add(p)
+            wordlist_items.append(("wordlist:%s:%d" % (wname[:-4], i), p))
     corpus = []
     seen = set()
     for cat in cats:
@@ -707,11 +750,13 @@ def gather_payloads(ctx, opts, csp=None):
         if opts.payload_limit:
             execs = execs[:opts.payload_limit]
             rest = rest[:max(0, opts.payload_limit // 4)]
-        items = filtered_items + items + custom + execs + rest
+        items = (filtered_items + items + custom + wordlist_items
+                 + execs + rest)
     elif opts.payload_limit:
-        items = filtered_items + items + custom + corpus[:opts.payload_limit]
+        items = (filtered_items + items + custom + wordlist_items
+                 + corpus[:opts.payload_limit])
     else:
-        items = filtered_items + items + custom + corpus
+        items = filtered_items + items + custom + wordlist_items + corpus
     return items
 
 

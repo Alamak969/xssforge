@@ -594,6 +594,28 @@ class GatherTests(unittest.TestCase):
         names = [n for n, _ in xssforge.gather_payloads({"context": "html"}, opts)]
         self.assertIn("custom:0", names)
 
+    def test_context_wordlists_are_wired(self):
+        import xssforge
+        opts = xssforge.Options()
+        opts.payload_limit = 50
+        html_names = [n for n, _ in
+                      xssforge.gather_payloads({"context": "html"}, opts)]
+        self.assertTrue(any(n.startswith("wordlist:context-html:")
+                            for n in html_names), html_names[:5])
+        self.assertTrue(any(n.startswith("wordlist:context-breakout:")
+                            for n in html_names))
+        script_names = [n for n, _ in
+                        xssforge.gather_payloads({"context": "script_string"},
+                                                 opts)]
+        self.assertTrue(any(n.startswith("wordlist:context-script:")
+                            for n in script_names))
+        # A fingerprinted filter/WAF also pulls in the waf-bypass list.
+        opts.filter_profile = {"waf": ["Cloudflare"]}
+        waf_names = [n for n, _ in
+                     xssforge.gather_payloads({"context": "html"}, opts)]
+        self.assertTrue(any(n.startswith("wordlist:waf-bypass:")
+                            for n in waf_names))
+
     def test_blocked_chars_maps_matrix_names_to_tokens(self):
         import xf_filter
         self.assertEqual(xf_filter.blocked_chars(
