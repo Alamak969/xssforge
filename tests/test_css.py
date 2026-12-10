@@ -123,9 +123,13 @@ class CssPayloadTests(unittest.TestCase):
 
 
 class CssCspTests(unittest.TestCase):
+    def _csp(self, text):
+        return xf_csp.analyze({"Content-Security-Policy": text}, "")
+
     def test_no_csp_is_fully_feasible(self):
-        f = xf_csp.css_exfil_feasible({})
+        f = xf_csp.css_exfil_feasible({}, "http://127.0.0.1:8888")
         self.assertTrue(f["feasible"] and f["shape_import"] and f["shape_fetch"])
+        self.assertEqual(f["shapes"], ["import", "fetch", "selector"])
         self.assertEqual(f["grade_cap"], "")
 
     def test_inline_and_external_allowed(self):
@@ -136,20 +140,98 @@ class CssCspTests(unittest.TestCase):
         self.assertEqual(f["grade_cap"], "")
 
     def test_external_style_denied_but_img_open(self):
-        info = {"present": True, "style_src": ["'unsafe-inline'", "'self'"],
-                "style_hosts": []}
-        f = xf_csp.css_exfil_feasible(info)
+        # 'self' is a keyword, not a host: it does not authorize the OOB origin.
+        info = self._csp("style-src 'unsafe-inline' 'self'")
+        f = xf_csp.css_exfil_feasible(info, "http://127.0.0.1:8888")
         self.assertTrue(f["feasible"])
         self.assertFalse(f["shape_import"])
         # background url() is an image fetch; no img-src/default-src => open
         self.assertTrue(f["shape_fetch"])
         self.assertEqual(f["grade_cap"], "A")
 
-    def test_inline_forbidden_is_blocked(self):
-        info = {"present": True, "style_src": ["'none'"], "style_hosts": []}
-        f = xf_csp.css_exfil_feasible(info)
+    def test_css_feasible_nonce_block(self):
+        f = xf_csp.css_exfil_feasible(
+            self._csp("default-src 'none'; style-src 'nonce-n1'; img-src *"),
+            "http://127.0.0.1:8888", nonce="n1")
+        self.assertTrue(f["css_block_ok"])
+        self.assertFalse(f["import_ok"])       # nonce does not travel to @import
+        self.assertTrue(f["fetch_ok"])
+        self.assertEqual(f["shapes"], ["fetch", "selector"])
+        self.assertEqual(f["grade_cap"], "A")
+
+    def test_css_feasible_nonce_without_element_nonce(self):
+        f = xf_csp.css_exfil_feasible(
+            self._csp("default-src 'none'; style-src 'nonce-n1'; img-src *"),
+            "http://127.0.0.1:8888", nonce="")
+        self.assertFalse(f["css_block_ok"])
+        self.assertFalse(f["css_attr_ok"])
+        self.assertEqual(f["shapes"], [])
+        self.assertEqual(f["grade_cap"], "R")
+
+    def test_css_feasible_img_none(self):
+        f = xf_csp.css_exfil_feasible(
+            self._csp("default-src 'none'; style-src * 'unsafe-inline'; img-src 'none'"),
+            "http://127.0.0.1:8888")
+        self.assertTrue(f["import_ok"])
+        self.assertFalse(f["fetch_ok"])
+        self.assertEqual(f["shapes"], ["import"])
+        self.assertEqual(f["grade_cap"], "A")
+
+    def test_css_feasible_style_none(self):
+        f = xf_csp.css_exfil_feasible(self._csp("style-src 'none'; img-src *"),
+                                      "http://127.0.0.1:8888")
+        self.assertEqual(f["shapes"], [])
+        self.assertEqual(f["grade_cap"], "R")
+
+    def test_css_feasible_wildcard_host_match(self):
+        info = self._csp("img-src *.oast.fun")
+        self.assertTrue(xf_csp.css_exfil_feasible(
+            info, "https://a1.oast.fun")["fetch_ok"])
+        self.assertFalse(xf_csp.css_exfil_feasible(
+            info, "https://a1.example")["fetch_ok"])
+
+    def test_nonce_from_tag_attrs(self):
+        self.assertEqual(
+            xf_csp.nonce_from_tag_attrs('<style nonce="n1" type="text/css">'), "n1")
+        self.assertEqual(xf_csp.nonce_from_tag_attrs("<style>"), "")
+
+    def test_lab_fixture_matrix(self):
+        # The 2x2 matrix: style-sink gate (style-src / nonce) x fetch gate
+        # (img-src). Each row mirrors a lab fixture in lab.py.
+        oob = "http://127.0.0.1:8888"
+        matrix = [
+            ("no CSP", None, "", ["import", "fetch", "selector"], ""),
+            ("css_csp_img",
+             # style-src 'unsafe-inline' opens the inline gate but names no
+             # host, so @import cannot fetch an external sheet; img-src 'none'
+             # kills background:url()/selector. Both gates end up shut.
+             "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'",
+             "", [], "R"),
+            ("css_csp_import",
+             "default-src 'none'; style-src * 'unsafe-inline'; img-src 'none'",
+             "", ["import"], "A"),
+            ("css_nonce_block",
+             "default-src 'none'; style-src 'nonce-n-abc123'; img-src *",
+             "n-abc123", ["fetch", "selector"], "A"),
+            ("css_nonce_attr(no element nonce)",
+             "default-src 'none'; style-src 'nonce-n-abc123'; img-src *",
+             "", [], "R"),
+            ("css_csp_none",
+             "default-src 'none'; style-src 'none'; img-src *",
+             "", [], "R"),
+        ]
+        for name, policy, nonce, shapes, cap in matrix:
+            info = self._csp(policy) if policy else {}
+            f = xf_csp.css_exfil_feasible(info, oob, nonce=nonce)
+            self.assertEqual(f["shapes"], shapes, name)
+            self.assertEqual(f["grade_cap"], cap, name)
+
+    def test_inline_forbidden_is_reflection_capped(self):
+        f = xf_csp.css_exfil_feasible(
+            self._csp("style-src 'none'; img-src *"),
+            "http://127.0.0.1:8888")
         self.assertFalse(f["feasible"])
-        self.assertEqual(f["grade_cap"], "I")
+        self.assertEqual(f["grade_cap"], "R")
 
     def test_csp_img_none_blocks_fetch_and_selector(self):
         info = xf_csp.analyze({"Content-Security-Policy":
@@ -200,6 +282,12 @@ class CssGradingTests(unittest.TestCase):
         tier, method, reason = xf_evidence.grade({}, cand)
         self.assertEqual(tier, "I")
         self.assertIn("CSP", reason)
+
+    def test_csp_blocked_css_grade_cap_r_is_reflection(self):
+        cand = {"name": "css:css_block", "context": "css",
+                "status": "CANDIDATE", "css_exfil": True, "grade_cap": "R"}
+        tier, method, _ = xf_evidence.grade({}, cand)
+        self.assertEqual((tier, method), ("R", "css-exfil"))
 
     def test_verify_annotate_keeps_css_reason(self):
         cand = {"name": "css:css_block", "status": "BLIND", "css_exfil": True,
@@ -270,6 +358,24 @@ class CssDeliveryTests(unittest.TestCase):
                        result, {"context": "css", "tag": "style"},
                        csp_info={}, send_fn=send_fn, limiter=None, factory=None)
         self.assertTrue(any('name="csrf_token"' in s for s in sent))
+
+    def test_deliver_sends_nothing_when_all_shapes_blocked(self):
+        sent = []
+
+        def send_fn(factory, limiter, point, value, opts, **kw):
+            sent.append(value)
+            return object()
+
+        csp = xf_csp.analyze({"Content-Security-Policy":
+                              "style-src 'none'; img-src *"}, "")
+        result = {}
+        info = xf_css.deliver(object(), self._opts(), {}, result,
+                              {"context": "css", "tag": "style"}, csp_info=csp,
+                              send_fn=send_fn, limiter=None, factory=None)
+        self.assertEqual(info["vectors_sent"], 0)
+        self.assertFalse(sent)
+        self.assertEqual(result["candidates"][0]["grade_cap"], "R")
+        self.assertIn("blocked by CSP", result["candidates"][0]["csp_verdict"])
 
     def test_callback_absorb_upgrades_to_callback(self):
         result = {"candidates": [{"name": "css:css_block", "status": "CANDIDATE",

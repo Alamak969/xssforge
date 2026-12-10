@@ -38,6 +38,9 @@ INDEX = """<html><body><h1>xssforge local lab</h1><ul>
 <li><a href="/css_sanitized?q=x">/css_sanitized?q=</a> - strips @import, keeps url()</li>
 <li><a href="/css_csp_img?q=x">/css_csp_img?q=</a> - CSP img-src 'none' (fetch dead)</li>
 <li><a href="/css_csp_import?q=x">/css_csp_import?q=</a> - CSP allows &#64;import only</li>
+<li><a href="/css_nonce_block?q=x">/css_nonce_block?q=</a> - style-src nonce only, img-src *</li>
+<li><a href="/css_nonce_attr?q=red">/css_nonce_attr?q=</a> - nonce CSP, style="" is dead</li>
+<li><a href="/css_csp_none?q=x">/css_csp_none?q=</a> - style-src 'none' (nothing applies)</li>
 <li><a href="/click?q=x">/click?q=</a> - onclick handler (needs click)</li>
 <li><a href="/focus?q=x">/focus?q=</a> - onfocus + autofocus</li>
 <li><a href="/focus_manual?q=x">/focus_manual?q=</a> - onfocus, no autofocus</li>
@@ -231,6 +234,32 @@ class H(BaseHTTPRequestHandler):
             self._send("<html><head><style>%s</style></head><body>x</body></html>" % v,
                        extra={"Content-Security-Policy":
                               "default-src 'none'; style-src * 'unsafe-inline'; img-src 'none'"})
+        elif p == "/css_nonce_block":
+            # style-src is nonce-only, but the reflected <style> already carries
+            # the nonce, so the injected declaration applies. @import cannot
+            # (the imported sheet carries no nonce and no host is allowlisted),
+            # while background:url() is gated by img-src *, which is open.
+            self._send(
+                '<html><head><style nonce="n-abc123">%s</style></head><body>'
+                '<input type="hidden" name="csrf_token" value="tok-abc123">'
+                '</body></html>' % v,
+                extra={"Content-Security-Policy":
+                       "default-src 'none'; style-src 'nonce-n-abc123'; img-src *"})
+        elif p == "/css_nonce_attr":
+            # Same policy, but the reflection lands in a style="" attribute.
+            # A nonce never covers style attributes (style-src-attr falls back
+            # to style-src without nonce support), so the CSS never applies.
+            self._send(
+                '<html><body><div style="color:%s">x</div>'
+                '<input type="hidden" name="csrf_token" value="tok-abc123">'
+                '</body></html>' % v,
+                extra={"Content-Security-Policy":
+                       "default-src 'none'; style-src 'nonce-n-abc123'; img-src *"})
+        elif p == "/css_csp_none":
+            # Inline styles fully blocked: no exfil shape can apply.
+            self._send("<html><head><style>%s</style></head><body>x</body></html>" % v,
+                       extra={"Content-Security-Policy":
+                              "default-src 'none'; style-src 'none'; img-src *"})
 
         # ---- click / focus / hover execution fixtures ----------------------
         elif p == "/click":

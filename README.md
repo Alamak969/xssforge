@@ -330,19 +330,26 @@ UTC hit times, method/path/client) and rendered in the JSON, Markdown and HTML
 reports; the raw collaborator/interactsh records remain in `blind_hits`.
 
 CSS injection (`--css-exfil`) reuses the same OOB providers. When a reflection
-lands in a `style=""` attribute or a `<style>` block, shape A (`@import` /
-`background:url(...)`) and shape B (`input[value^="a"]{background:url(...)}`,
-via `--css-selector-target`) payloads embed a per-scan canary.
-`xf_csp.css_exfil_feasible()` gates each shape by the directive that actually
-applies: `@import` by `style-src` (inline CSS *and* a remote stylesheet
-source), `background:url(...)` and selector exfil by `img-src`; a blocked shape
-is skipped and may cap the grade. With `--browser` the injected page is
-rendered once so reflected CSS can produce a real callback. A callback proves a
-fetched stylesheet only, so it grades
-`CALLBACK_OBSERVED` (tier A) and never `CONFIRMED`. Without an OOB provider the
-vectors still fire against an inert host and the finding is an explicit
-candidate with the reason recorded. `meta.css_exfil` summarizes provider,
-vectors sent, hits and leaked characters.
+lands in a `style=""` attribute or a `<style>` block, a payload shape (`@import`,
+`background:url(...)`, or `input[value^="a"]{background:url(...)}` via
+`--css-selector-target`) embeds a per-scan canary.
+`xf_csp.css_exfil_feasible(info, oob_url, nonce)` evaluates two independent
+gates and returns the surviving shapes plus a grade cap:
+
+* style gate — `style-src-elem` / `style-src` / `default-src` for the carrying
+  `<style>` (or `style=""`); a reflected `<style nonce="...">` re-uses that
+  nonce, but a nonce never covers a `style=""` attribute.
+* fetch gate — `img-src` / `default-src` for the `background:url(...)` load.
+
+`@import` additionally needs a `style-src` *host* match: a nonce on the parent
+`<style>` does not propagate to the imported sheet, so a nonce-only `style-src`
+admits no import. A blocked shape is skipped, and `csp_verdict` records the
+verdict on the candidate. With `--browser` the injected page is rendered once so
+reflected CSS can produce a real callback. A callback proves a fetched
+stylesheet only, so it grades `CALLBACK_OBSERVED` (tier A) and never
+`CONFIRMED`. Without an OOB provider the vectors still fire against an inert
+host and the finding is an explicit candidate with the reason recorded.
+`meta.css_exfil` summarizes provider, vectors sent, hits and leaked characters.
 
 ## Layout
 

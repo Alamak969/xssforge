@@ -230,12 +230,18 @@ def deliver(point, opts, state, result, ctx, csp_info=None, send_fn=None,
     if not surface_name:
         return None
     kind = "block" if surface_name == "css_block" else "inline"
-    feasible = xf_csp.css_exfil_feasible(csp_info or state.get("csp") or {})
     token, base, provider_name = _acquire(state)
     if not token:
         token = CSS_TOKEN_PREFIX + secrets.token_hex(6)
         base = "%s/%s" % (INERT_HOST, token)
         provider_name = "none"
+
+    # A reflected <style nonce="..."> is authorized by that nonce even under a
+    # nonce-only style-src; read it so the feasibility check sees the real gate.
+    nonce = xf_csp.nonce_from_tag_attrs(
+        (ctx.get("style_tag_attrs") if isinstance(ctx, dict) else "") or "")
+    feasible = xf_csp.css_exfil_feasible(
+        csp_info or state.get("csp") or {}, oob_url=base, nonce=nonce)
 
     chars = max(1, int(getattr(opts, "css_exfil_chars", 8) or 8))
     target_name = str(getattr(opts, "css_selector_target", "") or "")
@@ -251,6 +257,10 @@ def deliver(point, opts, state, result, ctx, csp_info=None, send_fn=None,
         vectors.extend(selector_vectors(target, base, token, chars, kind))
 
     def shape_ok(vector):
+        shapes = feasible.get("shapes")
+        if shapes is not None:
+            return vector.shape in shapes
+        # Fallback for a feasible dict built by an older caller.
         if vector.shape == "import":
             return feasible.get("shape_import", feasible.get("shape_a", True))
         if vector.shape == "fetch":
@@ -290,7 +300,10 @@ def deliver(point, opts, state, result, ctx, csp_info=None, send_fn=None,
         "token": token if provider_name != "none" else "",
         "chars": chars,
         "selector_target": target_name,
+        "nonce": nonce,
         "feasible": feasible,
+        "shapes": feasible.get("shapes") or [],
+        "csp_verdict": feasible.get("verdict", ""),
         "vectors_sent": len(sent),
         "sent": [v.name for v in sent],
         "hits": [],
@@ -307,16 +320,21 @@ def deliver(point, opts, state, result, ctx, csp_info=None, send_fn=None,
     if provider_name == "none":
         reason = ("no OOB provider configured; CSS exfil cannot be observed"
                   + ("; %s" % reason if reason else ""))
+    detail = "CSS injection at %s (import=%s, fetch=%s, selector=%s); %s" % (
+        surface_name, bool(feasible.get("shape_import")),
+        bool(feasible.get("shape_fetch")), bool(feasible.get("shape_b")),
+        reason)
+    verdict = feasible.get("verdict") or ""
+    if verdict:
+        detail += " | %s" % verdict
     cand = {
         "name": "css:%s" % surface_name,
         "status": "CANDIDATE",
         "context": "css",
         "confidence": 55 if feasible.get("feasible") else 30,
-        "detail": "CSS injection at %s (import=%s, fetch=%s, selector=%s); %s" % (
-            surface_name, bool(feasible.get("shape_import")),
-            bool(feasible.get("shape_fetch")), bool(feasible.get("shape_b")),
-            reason),
+        "detail": detail,
         "css_exfil": True,
+        "csp_verdict": verdict,
         "verification_reason": (
             "CSS injection candidate: %s" % (reason or "exfil not observed")),
     }

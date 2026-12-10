@@ -1617,8 +1617,17 @@ def scan_point(point, opts, shared_state):
         emit(c("    + reflected: %s%s" % (result["context"], extra), "green"))
 
     if getattr(opts, "css_exfil", False) and xf_css.surface(ctx):
+        # Enrich the context with the CSS-specific detail (in-comment / in-value
+        # / reflected <style nonce>) so breakout prefixes and the nonce gate are
+        # accurate; classify() alone does not carry them.
+        css_detail = xf_points.css_reflection_kind(body, token)
+        css_ctx = dict(ctx)
+        css_ctx.update(css_detail.get("ctx") or {})
+        if css_detail.get("element"):
+            css_ctx["element"] = css_detail["element"]
+        point.meta["css"] = css_detail
         css_info = xf_css.deliver(
-            point, opts, state, result, ctx,
+            point, opts, state, result, css_ctx,
             csp_info=state.get("csp"),
             send_fn=send, limiter=state["limiter"], factory=state["factory"],
             browser=state.get("browser"))

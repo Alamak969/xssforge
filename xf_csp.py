@@ -202,69 +202,210 @@ def _external_allowed(tokens):
     return any(_is_host(t) for t in low)
 
 
-def css_exfil_feasible(info):
-    """Decide whether CSS injection can reach an external OOB host.
+# ---------------------------------------------------------------------------
+# CSS exfiltration feasibility
+#
+# Two independent gates, often confused:
+#   style-src      authorizes the <style>/style= that carries the declarations
+#                  (an element nonce authorizes the element, not its imports)
+#   img-src        authorizes background:url() / list-style-image fetching
+# @import additionally needs a style-src *host* match: a nonce on the parent
+# <style> does not propagate to the imported sheet, and the imported sheet is
+# itself a style-src-elem load, so a nonce-only style-src admits no import.
+# ---------------------------------------------------------------------------
 
-    Shape gating follows the browser's fetch rules:
-      import    @import -> style-src (needs inline CSS *and* a remote host)
-      fetch     background:url(...) -> img-src
-      selector  attribute-selector background -> img-src, needs inline <style>
+_NONCE_ATTR_RE = re.compile(
+    r"""\bnonce\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
 
-    Returns a dict:
-      feasible      any exfil shape may work
-      shape_import  @import vector viable
-      shape_fetch   background:url() vector viable
-      shape_b       attribute-selector exfiltration viable
-      shape_a       alias for shape_import (backward compatibility)
-      grade_cap     tier cap applied when grading hits ("" = no cap)
-      reason        human-readable rationale
+
+def nonce_from_tag_attrs(tag_attrs):
+    """Extract the nonce from the raw text of a <style ...> open tag."""
+    m = _NONCE_ATTR_RE.search(tag_attrs or "")
+    if not m:
+        return ""
+    return m.group(1) or m.group(2) or m.group(3) or ""
+
+
+def _chain(directives, *keys):
+    """First present key in the fallback chain; None when nothing restricts."""
+    for key in keys:
+        tokens = directives.get(key)
+        if tokens:
+            return list(tokens), key
+    return None, ""
+
+
+def _allows_inline(tokens):
+    if tokens is None:
+        return True
+    low = [t.lower() for t in tokens]
+    return "'unsafe-inline'" in low or "unsafe-inline" in low
+
+
+def _host_allowed(tokens, url):
+    """True when a source list admits `url` as a fetch target.
+
+    ``'self'`` is a keyword, not a host: a remote OOB endpoint is a different
+    origin, so it never matches. A bare ``*`` (or a matching scheme/wildcard
+    host) does. With no concrete ``url`` we can still recognise a policy that
+    blocks *everything* (e.g. ``img-src 'none'``); anything that names a host,
+    a scheme or ``'self'`` is treated as permissive.
     """
+    if tokens is None:
+        return True
+    from urllib.parse import urlparse
+    low_tokens = [str(t).lower().strip("'") for t in tokens if str(t).strip()]
+    if any(t == "*" for t in low_tokens):
+        return True
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    scheme = (parsed.scheme or "https").lower()
+
+    def is_permissive(t):
+        if t in ("self", "http:", "https:", "ws:", "wss:", "data:", "blob:"):
+            return True
+        if t.startswith(("nonce-", "sha")):
+            return False
+        if t in ("none", "unsafe-inline", "unsafe-eval"):
+            return False
+        return True               # a host or wildcard host
+
+    if not url:
+        return any(is_permissive(t) for t in low_tokens)
+
+    for token in low_tokens:
+        if token in ("http:", "https:", "ws:", "wss:", "data:", "blob:"):
+            if token.rstrip(":") == scheme:
+                return True
+            continue
+        if token.startswith(("nonce-", "sha")) or token in (
+                "self", "none", "unsafe-inline", "unsafe-eval"):
+            continue                      # keyword / nonce / hash, not a host
+        cand = token[2:] if token.startswith("//") else token
+        cand = cand.split("://")[-1].split("/")[0]
+        cand = cand.split(":")[0]
+        if not cand:
+            continue
+        if cand.startswith("*."):
+            if host == cand[2:] or host.endswith(cand[1:]):
+                return True
+        elif cand == host:
+            return True
+    return False
+
+
+def css_exfil_feasible(info, oob_url="", nonce=""):
+    """Which CSS exfiltration shapes survive this policy?
+
+    info    : output of analyze() (may be {} / None for a page without CSP)
+    oob_url : absolute URL the payload will fetch (collaborator or interactsh)
+    nonce   : nonce attribute of the <style> element the reflection lands in
+
+    Returns per-gate booleans, the surviving shapes, a grade cap ('' = no cap,
+    'A' = actionable ceiling, 'R' = reflection only), reasons and a verdict.
+    Backward-compatible aliases (feasible / shape_import / shape_fetch /
+    shape_b / shape_a / reason) are included for existing callers.
+    """
+    directives = (info or {}).get("directives") or {}
     if not info or not info.get("present"):
-        return {"feasible": True, "shape_import": True, "shape_fetch": True,
-                "shape_b": True, "shape_a": True, "grade_cap": "",
-                "reason": "no CSP: inline styles and external fetches allowed"}
+        directives = {}
 
-    style = [str(v).lower() for v in (info.get("style_src") or [])]
-    elem = [str(v).lower() for v in (info.get("style_src_elem") or [])]
-    attr = [str(v).lower() for v in (info.get("style_src_attr") or [])]
-    img = [str(v).lower() for v in (info.get("img_src") or [])]
+    style_elem, k_elem = _chain(directives, "style-src-elem", "style-src",
+                                "default-src")
+    style_attr, k_attr = _chain(directives, "style-src-attr", "style-src",
+                                "default-src")
+    img, k_img = _chain(directives, "img-src", "default-src")
 
-    def inline_ok(tokens):
-        return (not tokens) or ("'unsafe-inline'" in tokens)
+    if not info or not info.get("present"):
+        # No policy at all: every gate open.
+        style_elem = style_attr = img = None
+        k_elem = k_attr = k_img = ""
 
-    # style-src-elem/-attr split policies override the generic style-src.
-    elem_tokens = elem if elem else style
-    attr_tokens = attr if attr else style
-    inline_elem = inline_ok(elem_tokens)
-    inline_attr = inline_ok(attr_tokens)
+    inline_ok = _allows_inline(style_elem)
+    nonce_ok = bool(nonce) and bool(style_elem) and any(
+        t.lower().startswith("'nonce-") for t in style_elem)
+    block_ok = bool(style_elem is None or inline_ok or nonce_ok)
+    attr_ok = bool(style_attr is None or _allows_inline(style_attr))
+    import_ok = block_ok and _host_allowed(style_elem, oob_url)
+    fetch_ok = _host_allowed(img, oob_url)
 
-    # A remote stylesheet import needs an allowed remote source, not just
-    # 'unsafe-inline'.
-    style_external = _external_allowed(elem_tokens)
-    # background:url() and selector exfil are image fetches.
-    img_external = _external_allowed(img)
-
-    shape_import = bool(inline_elem and style_external)
-    shape_fetch = bool((inline_elem or inline_attr) and img_external)
-    shape_b = bool(inline_elem and img_external)
-    feasible = shape_import or shape_fetch or shape_b
-
-    if not feasible:
-        cap, reason = "I", ("CSP forbids inline styles and/or external fetches; "
-                            "CSS exfil blocked")
-    elif shape_import and shape_fetch and shape_b:
-        cap, reason = "", "CSP allows inline CSS and the required fetches"
+    reasons = {}
+    if style_elem is None:
+        reasons["style"] = "no style-src/default-src restriction"
+    elif block_ok and nonce_ok and not inline_ok:
+        reasons["style"] = "nonce-only style-src; the reflected <style> reuses the nonce"
+    elif block_ok:
+        reasons["style"] = "style-src allows inline (%s)" % k_elem
     else:
-        cap = "A"
-        dead = [name for name, ok in (("import", shape_import),
-                                      ("fetch", shape_fetch),
-                                      ("selector", shape_b)) if not ok]
-        reason = "CSP blocks some shapes: %s" % ", ".join(dead)
+        reasons["style"] = ("style-src blocks inline styles and no nonce matched "
+                            "(%s)" % k_elem)
 
-    return {"feasible": feasible, "shape_import": shape_import,
-            "shape_fetch": shape_fetch, "shape_b": shape_b,
-            "shape_a": shape_import, "grade_cap": cap, "reason": reason,
-            "style_external": style_external, "img_external": img_external}
+    if img is None:
+        reasons["img"] = "no img-src/default-src restriction"
+    elif fetch_ok:
+        reasons["img"] = "img-src allows the OOB host (%s)" % k_img
+    else:
+        reasons["img"] = ("img-src blocks the OOB host — background fetch dies "
+                          "(%s)" % k_img)
+
+    if import_ok:
+        reasons["import"] = "style-src admits the OOB stylesheet host"
+    else:
+        reasons["import"] = ("@import cannot carry the element nonce and no "
+                             "style-src host matches the OOB URL")
+
+    shapes = []
+    if import_ok:
+        shapes.append("import")
+    selector_ok = fetch_ok and (block_ok or attr_ok)
+    if selector_ok:
+        shapes.extend(["fetch", "selector"])
+    seen, ordered = set(), []
+    for s in shapes:
+        if s not in seen:
+            seen.add(s)
+            ordered.append(s)
+
+    if not ordered:
+        grade_cap = "R"
+        verdict = "CSS exfiltration blocked by CSP — reflection evidence only"
+    elif len(ordered) == 3:
+        grade_cap = ""
+        verdict = "CSS exfiltration feasible (import + declaration + selector)"
+    elif "import" not in ordered:
+        grade_cap = "A"
+        verdict = "stylesheet fetch blocked; declaration/selector exfil only"
+    else:
+        grade_cap = "A"
+        verdict = "image fetch blocked; @import exfil only (no selector leak)"
+
+    reason = "; ".join(r for r in reasons.values())
+    return {
+        "css_block_ok": block_ok,
+        "css_attr_ok": attr_ok,
+        "inline_ok": inline_ok,
+        "nonce_ok": nonce_ok,
+        "import_ok": import_ok,
+        "fetch_ok": fetch_ok,
+        "selector_ok": selector_ok,
+        "shapes": ordered,
+        "grade_cap": grade_cap,
+        "reasons": reasons,
+        "directives_used": {k: v for k, v in (
+            ("style-elem", k_elem), ("style-attr", k_attr), ("img", k_img))
+            if v},
+        "verdict": verdict,
+        # Backward-compatible aliases.
+        "feasible": bool(ordered),
+        "shape_import": import_ok,
+        "shape_fetch": fetch_ok,
+        "shape_b": selector_ok,
+        "shape_a": import_ok,
+        "reason": reason,
+        "style_external": _host_allowed(style_elem, oob_url or "https://oob.invalid"),
+        "img_external": _host_allowed(img, oob_url or "https://oob.invalid"),
+    }
+
 
 
 def adapt_categories(categories, info):

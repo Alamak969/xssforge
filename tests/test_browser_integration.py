@@ -321,6 +321,35 @@ class BrowserIntegrationTests(unittest.TestCase):
                          token2, "", reuse_token=True)
         self.assertTrue(xf_css.is_hit(bg, collab.wait(token2, timeout=5)))
 
+    def test_lab_css_nonce_block_import_dead_fetch_alive(self):
+        # The reflected <style> already carries the policy nonce, so it applies;
+        # an imported sheet carries no nonce, and no host is allowlisted, so
+        # @import must not reach the collaborator...
+        collab = self._collab()
+        token = collab.new_token("css")
+        imp = next(v for v in xf_css.fetch_vectors("block", collab.public_url, token)
+                   if v.shape == "import")
+        self.pool.verify(self.point("/css_nonce_block", imp.payload), imp.payload,
+                         token, "", reuse_token=True)
+        self.assertEqual(collab.wait(token, timeout=3), [])
+        # ...while background:url() is gated by img-src *, which is open.
+        token2 = collab.new_token("css")
+        bg = next(v for v in xf_css.fetch_vectors("block", collab.public_url, token2)
+                  if v.name == "fetch-bg")
+        self.pool.verify(self.point("/css_nonce_block", bg.payload), bg.payload,
+                         token2, "", reuse_token=True)
+        self.assertTrue(xf_css.is_hit(bg, collab.wait(token2, timeout=5)))
+
+    def test_lab_css_nonce_attr_never_applies(self):
+        # A nonce never covers a style="" attribute, so nothing fetches.
+        collab = self._collab()
+        token = collab.new_token("css")
+        v = next(v for v in xf_css.fetch_vectors("inline", collab.public_url, token)
+                 if v.name == "fetch-bg")
+        self.pool.verify(self.point("/css_nonce_attr", v.payload), v.payload,
+                         token, "", reuse_token=True)
+        self.assertEqual(collab.wait(token, timeout=3), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,16 @@ def css_reflection_kind(body, token):
             prefix = body[:idx]
             in_comment = prefix.rfind("/*") > prefix.rfind("*/")
             info["kind"] = "block"
-            info["ctx"] = {"in_comment": in_comment}
+            # The raw open-tag text lets the caller read a CSP nonce off the
+            # reflected <style> (a nonce authorizes the element it sits on).
+            open_tag = ""
+            m = None
+            for m in re.finditer(r"<style\b[^>]*>", prefix, re.I):
+                pass
+            if m:
+                open_tag = m.group(0)
+            info["ctx"] = {"in_comment": in_comment,
+                           "style_tag_attrs": open_tag}
         else:
             prefix = body[:idx]
             m = re.search(r"style\s*=\s*([\"'])([^\"']*)$", prefix, re.I | re.S)
