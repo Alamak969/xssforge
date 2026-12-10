@@ -43,8 +43,9 @@ def detection_method(result, cand):
         return "csti"
     refl = cand.get("reflection") or {}
     enc = str(refl.get("encoding") or "").lower()
-    if name.startswith(("enc:", "firsthit:")) or enc in (
-            "encoded", "url", "html", "js", "unicode", "fullwidth"):
+    if name.startswith(("enc:", "firsthit:", "encoded-echo")) or enc in (
+            "encoded", "url", "html", "js", "unicode", "fullwidth",
+            "percent-encoded", "html-entity-escaped", "tag-stripped"):
         return "encoded-reflection"
     if loc in ("dom", "fragment"):
         return "ast"
@@ -85,6 +86,9 @@ def grade(result, cand):
         return "A", method, "executable reflection context (unproven browser execution)"
     if method == "csti":
         return "A", method, "client-side template injection candidate"
+    if status == "ENCODED":
+        return "I", method, ("canary echoed encoded (percent/entity); inert text, "
+                             "not parsed as markup")
     if status in ("LIKELY", "REFLECTED"):
         return "R", method, "canary reflected but execution not proven"
     return "I", method, "static/low-confidence candidate"

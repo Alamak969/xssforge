@@ -352,8 +352,28 @@ python3 xssforge.py -u 'https://target/details.php?id=1' \
   --authorized --raw-inject --browser --first-hit
 ```
 
+Only bytes HTTP forbids on the request line (space, CR/LF/TAB, other controls)
+are escaped (`%20`, `%0D%0A`); `"`, `'`, `<`, `>` and backticks stay literal,
+which is what a raw-URI sink needs. A confirmed finding prints the exact
+request and writes a Burp-ready `.req` file next to the exploit file:
+
+```
+[RAW REQUEST]
+GET /details.php?id="><script>alert("zq...")</script> HTTP/1.1
+Host: target
+```
+
 Because the payload must travel as raw bytes, a normal clickable browser URL
-cannot reproduce it — use the curl reproducer from `[EXPLOIT PAYLOAD]`.
+cannot reproduce it — paste the `.req` into Burp Repeater (or run the curl
+reproducer) to see the alert. If a server only echoes a *percent-encoded*
+request URI, the tool reports one `ENCODED` informational candidate (tier `I`)
+with the hint to re-test with `--raw-inject` instead of grading it as a
+reflection.
+
+That retry is automatic: when a query parameter echoes the request URI
+percent-encoded, `xssforge` replays a short raw-request-line sweep (literal
+`"`/`<`/`>`, exactly what Burp sends) and promotes a hit to `CONFIRMED` with
+browser proof. Disable it with `--no-raw-auto`.
 
 ### `--deep-bypass` — keep generating variants until one works
 When the normal passes fail, `--deep-bypass` uses the `--auto` filter profile to

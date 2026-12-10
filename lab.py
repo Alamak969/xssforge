@@ -45,6 +45,8 @@ INDEX = """<html><body><h1>xssforge local lab</h1><ul>
 <li><a href="/js_href?q=x">/js_href?q=</a> - javascript: URL (trusted click)</li>
 <li><a href="/click_escaped?q=x">/click_escaped?q=</a> - negative: escaped, no alert</li>
 <li><a href="/textarea?q=hi">/textarea?q=</a> - RCDATA</li>
+<li><a href="/uri_encoded?q=hi">/uri_encoded?q=</a> - negative: request URI echoed percent-encoded</li>
+<li><a href="/uri_raw?q=hi">/uri_raw?q=</a> - raw request URI echoed in an attribute (Burp-style)</li>
 <li><a href="/json?q=hi">/json?q=</a> - JSON response</li>
 <li><a href="/form">/form</a> - POST form</li>
 <li><a href="/search">/search</a> - GET form</li>
@@ -118,6 +120,24 @@ class H(BaseHTTPRequestHandler):
             self._send("<html><head><style>body{color:%s}</style></head><body>x</body></html>" % v)
         elif p == "/textarea":
             self._send("<html><body><textarea>%s</textarea></body></html>" % v)
+        elif p == "/uri_encoded":
+            # Mimics frameworks that re-encode REQUEST_URI (senz-style): even
+            # literal bytes arrive back as %XX text, so nothing can break out.
+            raw = unquote_plus(self.path)
+            enc = "".join(ch if (ch.isalnum() or ch in "/?=:&._-") else
+                          "%%%02x" % ord(ch) for ch in raw.lower())
+            self._send('<html><head><title>Buy a lab %s</title>'
+                       '<link rel="canonical" href="https://lab%s">'
+                       '</head><body>ok</body></html>' % (enc, enc))
+        elif p == "/uri_raw":
+            # Mimics frameworks that echo REQUEST_URI verbatim (simosyiannis-
+            # style): a request line carrying a literal '"' breaks the quoted
+            # attribute. Browsers percent-encode the quote, so this is only
+            # reachable from a raw HTTP client, and only proves out when the
+            # response body itself is rendered.
+            self._send('<html><head>'
+                       '<meta property="og:url" content="https://lab%s">'
+                       '</head><body>ok</body></html>' % self.path)
         elif p == "/json":
             self._send(json.dumps({"q": v, "ok": True}), "application/json")
         elif p == "/search":

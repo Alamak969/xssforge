@@ -154,6 +154,10 @@ python3 xssforge.py -u 'https://target/page' --dom-fuzz --browser --authorized
 # Burp raw request
 python3 xssforge.py --raw request.txt --scheme https --authorized --browser
 
+# endpoints that echo the raw request line (only raw quotes/angles reach them)
+python3 xssforge.py -u 'https://target/details.php?id=1' \
+  --authorized --raw-inject --browser --first-hit
+
 # blind XSS with the built-in collaborator
 python3 xssforge.py -u 'https://target/feedback' -d 'msg=x' \
   --oob-server 8888 --oob-host YOUR_PUBLIC_IP --authorized --browser

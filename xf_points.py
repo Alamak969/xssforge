@@ -481,6 +481,24 @@ def points_from_raw_request(parsed, only_params=None):
 # Request construction
 # ---------------------------------------------------------------------------
 
+def raw_target_safe(target):
+    """Keep literal quotes/angle brackets on the request line, but escape the
+    bytes HTTP forbids there (space, CR/LF/TAB, other controls).
+
+    Burp users routinely type ``"><script>`` straight into the request line and
+    leave spaces as ``%20``; http.client refuses a request target containing a
+    space, which silently dropped those variants. Encoding only the illegal
+    bytes preserves the raw-quote/angle behaviour that matters.
+    """
+    out = []
+    for ch in target:
+        if ch in " \t\r\n" or ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append("%%%02X" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def raw_request(kwargs, user_agent="", timeout=15.0, max_body=4000000):
     """Send a request with literal URL bytes (no requests/Chrome requoting).
 
@@ -494,6 +512,7 @@ def raw_request(kwargs, user_agent="", timeout=15.0, max_body=4000000):
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
+    path = raw_target_safe(path)
     cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     conn = cls(host, port, timeout=timeout)
     headers = dict(kwargs.get("headers") or {})
@@ -548,7 +567,7 @@ def build_request(point, value, opts):
         else:
             pairs = [(k, value if k == point.name else v)
                      for k, v in point.data.items()]
-        if getattr(opts, "raw_inject", False):
+        if getattr(opts, "raw_inject", False) or point.meta.get("raw_inject"):
             q = "&".join("%s=%s" % (k, v) for k, v in pairs)
         else:
             q = urlencode(pairs)

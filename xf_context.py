@@ -5,6 +5,7 @@ HTML5-flavoured state machine from the start of the document. This is much more
 accurate than regex look-behind heuristics for nested tags, SVG, RCDATA and
 JavaScript strings.
 """
+import re
 from html import escape as _html_escape, unescape
 
 RAW_TEXT_TAGS = {"script", "style", "textarea", "title", "xmp", "iframe",
@@ -448,12 +449,44 @@ def classify(body, token):
     return None, -1
 
 
+_PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _decode_percent(text):
+    """Decode %XX escapes without touching a '+'.
+
+    The target may echo argv/REQUEST_URI (percent-encoded) rather than the
+    decoded parameter. That echo is inert: the browser receives literal
+    ``%3Cscript%3E`` text, so it must not be graded as a live reflection.
+    """
+    try:
+        return _PCT_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    except Exception:
+        return text
+
+
+def _is_percent_encoded_echo(body, payload):
+    if not payload or "%" not in body:
+        return False
+    decoded = _decode_percent(body)
+    # urlencode() renders the payload's spaces as '+', and the server echoes
+    # that form back; compare both spellings so the match is not lost.
+    variants = (payload, payload.replace(" ", "+"))
+    if any(v in decoded for v in variants):
+        return True
+    # Frameworks that echo the request URI often lowercase it as well.
+    low = decoded.lower()
+    return any(v.lower() in low for v in variants)
+
+
 def response_encoding_hint(body, payload, token):
     """Detect how the server transformed the payload around the reflection."""
     if payload and payload in body:
         return "raw"
     if token not in body:
         return "absent"
+    if _is_percent_encoded_echo(body, payload):
+        return "percent-encoded"
     esc = unescape(payload)
     if esc in body:
         return "html-encoded-then-decoded"

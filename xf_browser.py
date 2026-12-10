@@ -410,7 +410,8 @@ class BrowserPool:
             self._set_cookies(driver, point.url)
             loc = point.location
             if loc in ("query", "fragment", "path"):
-                if loc == "query" and getattr(self.opts, "raw_inject", False):
+                if loc == "query" and (getattr(self.opts, "raw_inject", False)
+                                       or point.meta.get("raw_inject")):
                     try:
                         rr = xf_points.raw_request(kwargs, self.opts.user_agent,
                                                    self.opts.timeout, self.opts.max_body)

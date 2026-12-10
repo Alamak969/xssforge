@@ -13,6 +13,7 @@ import xf_context
 import xf_mutate
 import xf_openapi
 import xf_points
+import xssforge as X
 
 
 class CorpusTests(unittest.TestCase):
@@ -120,6 +121,46 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(
             xf_context.response_encoding_hint(payload, payload, "TOKEN"), "raw")
 
+    def test_encoding_hint_percent_encoded_request_uri(self):
+        # Frameworks that echo REQUEST_URI turn the payload into %XX text: the
+        # browser renders it literally, so it must never be graded as mutated
+        # (which previously scored 55/LIKELY and produced false positives).
+        payload = "</textarea><svg onload=alert('qztoken')>"
+        body = ("<title>Buy a lab /shop/image.php?id=%3c%2ftextarea%3e"
+                "%3csvg%20onload%3dalert%28%27qztoken%27%29%3e</title>")
+        self.assertEqual(
+            xf_context.response_encoding_hint(body, payload, "qztoken"),
+            "percent-encoded")
+
+    def test_encoding_hint_percent_encoded_is_case_insensitive(self):
+        payload = "</TEXTAREA><SVG ONLOAD=alert('qztoken')>"
+        body = "%3c%2ftextarea%3e%3csvg%20onload%3dalert%28%27qztoken%27%29%3e"
+        self.assertEqual(
+            xf_context.response_encoding_hint(body, payload, "qztoken"),
+            "percent-encoded")
+
+    def test_encoding_hint_plain_percent_in_body_is_not_encoded_echo(self):
+        payload = "</textarea><svg onload=alert('TOKEN')>"
+        body = "<p>50% off</p> TOKEN"
+        self.assertEqual(
+            xf_context.response_encoding_hint(body, payload, "TOKEN"),
+            "mutated")
+
+    def test_percent_encoded_is_not_executable_score(self):
+        payload = "</textarea><svg onload=alert('TOKEN')>"
+        reflection = {"encoding": "percent-encoded", "raw": False}
+        ctx = {"context": "rcdata"}
+        self.assertLess(X.score_candidate(payload, ctx, reflection), 40)
+
+    def test_encoded_status_grades_informational(self):
+        import xf_evidence
+        cand = {"name": "encoded-echo", "status": "ENCODED",
+                "reflection": {"encoding": "percent-encoded"}, "confidence": 5}
+        tier, method, reason = xf_evidence.grade({}, cand)
+        self.assertEqual(tier, "I")
+        self.assertEqual(method, "encoded-reflection")
+        self.assertIn("inert", reason)
+
     def test_canaryize_noquote_survives_quote_escaping(self):
         self.assertEqual(
             P.canaryize_noquote("alert('zqabc1234')", "zqabc1234", "regex"),
@@ -127,6 +168,39 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(
             P.canaryize_noquote("alert('zqabc1234')", "zqabc1234", "template"),
             "alert(`zqabc1234`)")
+
+
+class RawRequestLineTests(unittest.TestCase):
+    def test_raw_target_keeps_quotes_and_encodes_spaces(self):
+        out = xf_points.raw_target_safe('/x?q="><svg onload=alert(1)>')
+        self.assertIn('"', out)
+        self.assertIn("<svg", out)
+        self.assertIn("%20", out)
+        self.assertNotIn(" ", out)
+
+    def test_raw_target_encodes_controls(self):
+        out = xf_points.raw_target_safe("/x?a=1\r\nInjected: yes")
+        self.assertNotIn("\r", out)
+        self.assertNotIn("\n", out)
+        self.assertIn("%0D%0A", out)
+
+    def test_raw_request_text_is_replayable(self):
+        opts = X.Options(raw_inject=True)
+        point = xf_points.Point(label="query:q", method="GET",
+                                url="https://example.test/x?q=1",
+                                location="query", name="q",
+                                data={"q": "1"})
+        text = X._raw_request_text(point, '"><script>alert(1)</script> a',
+                                   opts)
+        self.assertTrue(text.startswith("GET /x?q="))
+        self.assertIn('"><script>alert(1)</script>%20a', text)
+        self.assertIn("Host: example.test", text)
+
+    def test_cli_exposes_raw_auto_toggle(self):
+        parser = X.build_argparser()
+        self.assertTrue(X.Options().raw_auto)
+        self.assertFalse(parser.parse_args(["--no-raw-auto"]).raw_auto)
+        self.assertTrue(parser.parse_args(["--raw-inject"]).raw_inject)
 
 
 class MutationTests(unittest.TestCase):

@@ -22,6 +22,7 @@ from urllib.request import urlopen
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import xf_browser
+import xf_context
 import xf_css
 import xf_dom
 import xf_points
@@ -97,6 +98,53 @@ class BrowserIntegrationTests(unittest.TestCase):
 
     def verify(self, route, value, token):
         return self.pool.verify(self.point(route, value), value, token, "")
+
+    def _raw_pool(self):
+        opts = X.Options(browser=True, timeout=8, browser_wait=1.0,
+                         insecure=True, browser_pool=1, raw_inject=True)
+        pool = xf_browser.BrowserPool(opts, 1)
+        if not pool.available:
+            self.skipTest("browser pool unavailable: %s" % pool.error)
+        self.addCleanup(pool.close)
+        return pool
+
+    def _raw_point(self, route, payload):
+        url = "%s%s?q=%s" % (self.base, route, payload)
+        return xf_points.Point(label="query:q", method="GET", url=url,
+                               location="query", name="q", data={"q": payload})
+
+    def test_raw_request_line_breakout_confirms(self):
+        """The simosyiannis class: raw REQUEST_URI echoed into an attribute.
+
+        Only a literal '"' on the request line reaches this sink, so the proof
+        must render the raw response, not navigate to the encoded URL.
+        """
+        pool = self._raw_pool()
+        token = "zq" + secrets.token_hex(6)
+        payload = '"><script>alert("%s")</script>' % token
+        vr = pool.verify(self._raw_point("/uri_raw", payload), payload, token,
+                         "", reuse_token=True)
+        self.assertTrue(vr["hit"], vr.get("detail"))
+
+    def test_encoded_url_never_reaches_raw_sink(self):
+        token = "zq" + secrets.token_hex(6)
+        payload = '"><script>alert("%s")</script>' % token
+        vr = self.verify("/uri_raw", payload, token)
+        self.assertFalse(vr["hit"], vr.get("detail"))
+
+    def test_request_uri_echo_is_percent_encoded_not_mutated(self):
+        token = "zq" + secrets.token_hex(4)
+        payload = '</textarea><svg onload=alert("%s")>' % token
+        pool = self._raw_pool()
+        vr = pool.verify(self._raw_point("/uri_encoded", payload), payload,
+                         token, "", reuse_token=True)
+        self.assertFalse(vr["hit"], vr.get("detail"))
+        body = urlopen(self.base + "/uri_encoded?q=" +
+                       quote(payload, safe=""), timeout=3).read().decode(
+                           "utf-8", "replace")
+        self.assertEqual(
+            xf_context.response_encoding_hint(body, payload, token),
+            "percent-encoded")
 
     def test_benchmark_dataset_matches_lab(self):
         with open(os.path.join(ROOT, "benchmark", "cases.json"), encoding="utf-8") as f:
