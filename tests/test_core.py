@@ -102,6 +102,26 @@ class ContextTests(unittest.TestCase):
         self.assertIsNotNone(ctx)
         self.assertIn("script", ctx.get("context"))
 
+    def test_style_tag_with_attributes_is_css_not_html(self):
+        # A real-world <style type="text/css"> / <style nonce="..."> content
+        # must be classified as CSS, or CSS-exfil payloads are never tried.
+        for open_tag in ('<style type="text/css">', '<style nonce="n-abc">',
+                         '<style media="screen">'):
+            ctx, _ = xf_context.classify(
+                "<head>%sbody{color:TOKEN}</style></head>" % open_tag, "TOKEN")
+            self.assertEqual(ctx.get("context"), "css",
+                             "%s content misclassified as %s" % (
+                                 open_tag, ctx.get("context")))
+
+    def test_rcdata_tag_with_attributes_stays_rcdata(self):
+        ctx, _ = xf_context.classify("<textarea rows=5>TOKEN</textarea>", "TOKEN")
+        self.assertEqual(ctx.get("context"), "rcdata")
+
+    def test_self_closing_raw_tag_leaves_data_state(self):
+        # <style/> closes the element: following text is ordinary HTML.
+        ctx, _ = xf_context.classify("<style/>TOKEN", "TOKEN")
+        self.assertEqual(ctx.get("context"), "html")
+
     def test_encoding_hint_quote_escaped_is_entity_escaped(self):
         import html
         payload = "<script>alert('TOKEN')</script>"
@@ -161,6 +181,24 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(tier, "I")
         self.assertEqual(method, "encoded-reflection")
         self.assertIn("inert", reason)
+
+    def test_summary_likely_counts_only_actionable_tier(self):
+        # A result whose candidates are all reflection-only (R) or
+        # informational (I) is not a "likely" finding.
+        import xf_report
+        import xf_evidence
+        results = [{"param": "q", "location": "query", "confirmed": False,
+                    "candidates": [{"name": "encoded-echo", "status": "ENCODED",
+                                    "confidence": 5, "tier": "I"}]},
+                   {"param": "r", "location": "query", "confirmed": False,
+                    "candidates": [{"name": "x", "status": "REFLECTED",
+                                    "confidence": 40, "tier": "R"}]},
+                   {"param": "s", "location": "query", "confirmed": False,
+                    "candidates": [{"name": "svg", "status": "LIKELY",
+                                    "confidence": 80, "tier": "A"}]}]
+        s = xf_report.summary(results, {})
+        self.assertEqual(s["likely"], 1)
+        self.assertEqual(s["points"], 3)
 
     def test_canaryize_noquote_survives_quote_escaping(self):
         self.assertEqual(

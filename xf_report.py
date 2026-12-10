@@ -12,10 +12,22 @@ SEV_COLOR = {"CONFIRMED": "#1a7f37", "LIKELY": "#9a6700", "REFLECTED": "#0969da"
              "NO": "#6e7781", "BLIND": "#8250df"}
 
 
+def _best_tier(r):
+    """Highest tier among a result's candidates/dom findings ('' if none)."""
+    tiers = [str(c.get("tier") or "I") for c in (r.get("candidates") or [])]
+    tiers += [str(d.get("tier") or "I") for d in (r.get("dom_findings") or [])]
+    if not tiers:
+        return ""
+    return max(tiers, key=lambda t: xf_evidence.TIER_RANK.get(t, 0))
+
+
 def summary(results, meta=None):
     confirmed = [r for r in results if r.get("confirmed")]
     blind = [r for r in results if r.get("blind_confirmed")]
-    likely = [r for r in results if r.get("candidates") and not r.get("confirmed")]
+    # "Likely" means actionable-but-unproven (tier A). A pile of reflection-only
+    # (R) or informational (I) candidates is not a likely finding.
+    likely = [r for r in results if _best_tier(r) == "A"
+              and not r.get("confirmed") and not r.get("blind_confirmed")]
     dom = [r for r in results if r.get("dom_findings")]
     return {
         "points": len(results),

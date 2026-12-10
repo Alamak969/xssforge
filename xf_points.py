@@ -62,6 +62,29 @@ def _tag_at(body, idx):
     return m.group(1).lower(), _parse_attrs(frag[m.end():])
 
 
+def _block_in_value(prefix, style_start):
+    """True when the reflection lands inside a declaration value within a
+    ``<style>`` block (e.g. ``body{color:REF}``), not in a selector/rule slot.
+
+    Heuristic over the raw text since the ``<style ...>`` open tag: strip CSS
+    comments, and if we are inside at least one ``{...}`` block and the text
+    since the last ``{``/``;`` contains a ``:``, the token sits in a declaration
+    value. A ``;background:url(...)`` declaration then works there, while
+    ``@import``/selector rules (which need rule level) do not.
+    """
+    if style_start < 0:
+        return False
+    seg = re.sub(r"/\*.*?\*/", "", prefix[style_start:], flags=re.S)
+    if seg.rfind("}") > seg.rfind("{"):
+        return False                      # rule level again
+    lb = seg.rfind("{")
+    semi = seg.rfind(";")
+    cur = seg[lb + 1:] if lb >= 0 else seg
+    if semi > lb:
+        cur = seg[semi + 1:]
+    return ":" in cur
+
+
 def css_reflection_kind(body, token):
     """Describe how a reflected token lands in CSS.
 
@@ -82,29 +105,38 @@ def css_reflection_kind(body, token):
     info["offset"] = idx
     kind = (ctx.get("context") or "")
     if kind == "css":
-        if (ctx.get("tag") or "").lower() == "style" and not (ctx.get("attr") or ""):
-            prefix = body[:idx]
+        prefix = body[:idx]
+        # inline only when the token sits inside a style="..." attribute value
+        # (any element). A bare ``style`` attr on the open tag (nonce, type,
+        # media) does NOT make the element's raw content an inline surface.
+        m_attr = re.search(r'style\s*=\s*(["\'])([^"\']*)$', prefix,
+                           re.I | re.S)
+        if m_attr:
+            seg = m_attr.group(2)
+            seg = seg.rsplit(";", 1)[-1]
+            quote = ('double' if m_attr.group(1) == '"' else 'single')
+            info["kind"] = "inline"
+            info["ctx"] = {"in_value": ":" in seg, "quote": quote,
+                           "css_kind": "inline"}
+        else:
+            # raw text content of the <style> element
             in_comment = prefix.rfind("/*") > prefix.rfind("*/")
             info["kind"] = "block"
             # The raw open-tag text lets the caller read a CSP nonce off the
             # reflected <style> (a nonce authorizes the element it sits on).
             open_tag = ""
+            style_start = -1
             m = None
             for m in re.finditer(r"<style\b[^>]*>", prefix, re.I):
                 pass
             if m:
                 open_tag = m.group(0)
+                style_start = m.end()
+            in_value = _block_in_value(prefix, style_start)
             info["ctx"] = {"in_comment": in_comment,
+                           "in_value": in_value,
+                           "css_kind": "block",
                            "style_tag_attrs": open_tag}
-        else:
-            prefix = body[:idx]
-            m = re.search(r"style\s*=\s*([\"'])([^\"']*)$", prefix, re.I | re.S)
-            seg = m.group(2) if m else ""
-            seg = seg.rsplit(";", 1)[-1]
-            quote = ('double' if ctx.get("quote") == '"' else
-                     'single' if ctx.get("quote") == "'" else "")
-            info["kind"] = "inline"
-            info["ctx"] = {"in_value": ":" in seg, "quote": quote}
         return info
     if kind in ("attr_dq", "attr_sq", "attr_unquoted"):
         tag, attrs = _tag_at(body, idx)

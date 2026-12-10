@@ -29,6 +29,28 @@ class CssContextTests(unittest.TestCase):
         self.assertTrue(info["ctx"]["in_value"])
         self.assertEqual(info["ctx"]["quote"], "double")
 
+    def test_style_element_with_attrs_is_block_not_inline(self):
+        # The reflection is the raw content of <style nonce="...">; the nonce
+        # is an attribute of the element, not a style="" attribute. It must be
+        # treated as a block surface so the element nonce authorizes the CSS.
+        html = '<html><head><style nonce="n-abc123">body{color:canary2}</style></head></html>'
+        info = xf_points.css_reflection_kind(html, "canary2")
+        self.assertEqual(info["kind"], "block")
+        self.assertTrue(info["ctx"]["in_value"])
+        self.assertIn("nonce", info["ctx"]["style_tag_attrs"])
+
+    def test_block_declaration_value_detected(self):
+        info = xf_points.css_reflection_kind(
+            "<style>body{color:canary2}</style>", "canary2")
+        self.assertEqual(info["kind"], "block")
+        self.assertTrue(info["ctx"]["in_value"])
+
+    def test_block_rule_level_is_not_declaration_value(self):
+        info = xf_points.css_reflection_kind(
+            "<style>.a{color:red}.b canary2{}</style>", "canary2")
+        self.assertEqual(info["kind"], "block")
+        self.assertFalse(info["ctx"]["in_value"])
+
     def test_css_inline_empty_kind(self):
         info = xf_points.css_reflection_kind('<div style="canary3">x</div>', "canary3")
         self.assertEqual(info["kind"], "inline")
@@ -67,6 +89,42 @@ class CssPayloadTests(unittest.TestCase):
             xf_css.surface({"context": "css", "tag": "div", "attr": "style"}),
             "css_inline")
         self.assertEqual(xf_css.surface({"context": "html", "tag": "div"}), "")
+
+    def test_enriched_context_wins_surface_kind(self):
+        # css_kind from css_reflection_kind beats the attr heuristic: a
+        # <style nonce=...> reflection is block content, not a style="" attr.
+        self.assertEqual(
+            xf_css.surface({"context": "css", "tag": "style", "attr": "nonce",
+                            "css_kind": "block"}), "css_block")
+
+    def test_block_value_position_emits_bare_declaration_only(self):
+        # body{color:REF}: only a bare declaration is valid; @import/selector
+        # rules nested inside a rule block are dropped by renderers.
+        vectors = xf_css.fetch_vectors(
+            "block", "http://o:8888", "t", {"in_value": True, "css_kind": "block"})
+        names = {v.shape for v in vectors}
+        self.assertEqual(names, {"fetch"})
+        bg = next(v for v in vectors if v.shape == "fetch")
+        self.assertTrue(bg.payload.startswith(";background:url("))
+        self.assertNotIn("body{", bg.payload)
+
+    def test_inline_dq_attribute_uses_single_quoted_url(self):
+        # style="color:REF" -- url("...") would collide with the attribute
+        # delimiter and truncate the declaration.
+        vectors = xf_css.fetch_vectors(
+            "inline", "http://o:8888", "t", {"quote": "double", "in_value": True})
+        bg = next(v for v in vectors if v.shape == "fetch")
+        self.assertIn("background:url('http://o:8888/t/x')", bg.payload)
+
+    def test_inline_sq_attribute_uses_double_quoted_url(self):
+        vectors = xf_css.fetch_vectors(
+            "inline", "http://o:8888", "t", {"quote": "single", "in_value": True})
+        bg = next(v for v in vectors if v.shape == "fetch")
+        self.assertIn('background:url("http://o:8888/t/x")', bg.payload)
+
+    def test_block_raw_position_keeps_import_and_rule_fetch(self):
+        names = {v.shape for v in xf_css.fetch_vectors("block", "http://o:8888", "t", {})}
+        self.assertLessEqual({"import", "fetch"}, names)
 
     def test_fetch_vectors_cover_import_and_fetch(self):
         names = {v.shape for v in xf_css.fetch_vectors("block", "http://o:8888", "t")}

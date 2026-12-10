@@ -3725,14 +3725,20 @@ def main():
         for r in results:
             if r.get("blind_confirmed"):
                 tag = c("BLIND", "magenta")
+            elif (r.get("css_exfil") or {}).get("callback_confirmed"):
+                tag = c("BLIND", "magenta")
             elif r.get("confirmed"):
                 tag = c("CONFIRMED", "green")
-            elif r.get("candidates"):
-                tag = c("LIKELY", "yellow")
-            elif r.get("reflected"):
-                tag = c("REFLECTED", "cyan")
             else:
-                tag = c("NO", "dim")
+                best = max([xf_evidence.TIER_RANK.get(
+                                str(cand.get("tier") or "I"), 0)
+                            for cand in (r.get("candidates") or [])] or [-1])
+                if best >= xf_evidence.TIER_RANK["A"]:
+                    tag = c("LIKELY", "yellow")
+                elif best >= xf_evidence.TIER_RANK["R"]:
+                    tag = c("REFLECTED", "cyan")
+                else:
+                    tag = c("NO", "dim")
             emit("  [%s] %-28s %-12s ctx=%s" % (tag, r.get("param"),
                                                 r.get("location"), r.get("context")))
             for cand in r.get("candidates") or []:

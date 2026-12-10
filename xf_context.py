@@ -38,6 +38,26 @@ def _is_space(c):
     return c in " \t\n\r\f"
 
 
+def _content_state(tag, in_svg, stack, js):
+    """State right after a plain '>' closed an open tag.
+
+    RAW_TEXT_TAGS (script/style/textarea/title/...) swallow everything until
+    their matching close tag, so their text must be parsed in the ``raw`` state
+    -- also when the open tag carried attributes (``<style type="text/css">``,
+    ``<textarea rows=5>``). Previously only the attribute-less ``<tag>`` path
+    entered ``raw``; every attribute path fell back to ``data`` and misread the
+    content as HTML (breaking CSS-context detection and exfil payload choice).
+    """
+    stack.append(tag)
+    if tag == "svg":
+        in_svg = True
+    if tag in RAW_TEXT_TAGS:
+        if tag == "script":
+            js = "code"
+        return "raw", in_svg, js
+    return "data", in_svg, js
+
+
 def classify_at(text, idx):
     """Return a context dict for the character position idx in text."""
     n = min(idx, len(text))
@@ -145,6 +165,12 @@ def classify_at(text, idx):
                     js = "code"
                     i += 1
                     continue
+                if c == "/" and i + 1 < len(text) and text[i + 1] == ">":
+                    # Self-closing: the tag is gone, so no raw-text region
+                    # follows -- the content is ordinary data.
+                    state = "data"
+                    i += 2
+                    continue
                 state = "before_attr"
                 i += 1
                 continue
@@ -202,9 +228,7 @@ def classify_at(text, idx):
                 i += 1
                 continue
             if c == ">":
-                stack.append(tag)
-                in_svg = "svg" in stack
-                state = "data"
+                state, in_svg, js = _content_state(tag, in_svg, stack, js)
                 i += 1
                 continue
             if c == "/" and i + 1 < len(text) and text[i + 1] == ">":
@@ -225,9 +249,7 @@ def classify_at(text, idx):
                     state = "before_attr_value"
                     i += 1
                 elif c == ">":
-                    stack.append(tag)
-                    in_svg = "svg" in stack
-                    state = "data"
+                    state, in_svg, js = _content_state(tag, in_svg, stack, js)
                     i += 1
                 else:
                     state = "after_attr_name"
@@ -253,9 +275,7 @@ def classify_at(text, idx):
                 i += 1
                 continue
             if c == ">":
-                stack.append(tag)
-                in_svg = "svg" in stack
-                state = "data"
+                state, in_svg, js = _content_state(tag, in_svg, stack, js)
                 i += 1
                 continue
             state = "before_attr"
@@ -276,9 +296,7 @@ def classify_at(text, idx):
                 i += 1
                 continue
             if c == ">":
-                stack.append(tag)
-                in_svg = "svg" in stack
-                state = "data"
+                state, in_svg, js = _content_state(tag, in_svg, stack, js)
                 i += 1
                 continue
             state = "attr_uq"
@@ -292,9 +310,7 @@ def classify_at(text, idx):
                 if _is_space(c) or c == ">":
                     ctx = _attr_context(tag, attr, "", in_svg)
                     if c == ">":
-                        stack.append(tag)
-                        in_svg = "svg" in stack
-                        state = "data"
+                        state, in_svg, js = _content_state(tag, in_svg, stack, js)
                     else:
                         state = "before_attr"
                     i += 1
