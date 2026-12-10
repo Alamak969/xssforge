@@ -4,3 +4,4 @@ lxml>=4.9
 selenium>=4.10
 cryptography>=41
 PyYAML>=6
+tldextract>=5.1

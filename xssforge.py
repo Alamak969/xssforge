@@ -2976,12 +2976,6 @@ def main():
         # default proof budget (4) is too small for first-hit escalation.
         a.browser_max = max(a.browser_max,
                             max(1, a.first_hit_bases) * max(1, a.first_hit_max) + 10)
-    if a.insecure:
-        try:
-            requests.packages.urllib3.disable_warnings()
-        except Exception:
-            pass
-
     if a.stats or a.list_payloads:
         if a.stats:
             unique_total = len({p for v in P.PAYLOADS.values() for _, p in v})
@@ -3023,6 +3017,17 @@ def main():
             color = "green" if status.startswith("automated") else ("yellow" if "manual" in status else "cyan")
             print("  %-34s %-20s %s" % (vtype, c(status, color), note))
         return
+
+    # Authorization is a hard gate before advice probes, minimal probes,
+    # recon, raw-request parsing that may lead to traffic, and scan setup.
+    # Offline commands (stats, payload listing, encoders, decode, coverage)
+    # return above and intentionally do not require authorization.
+    target_requested = bool(a.url or a.raw_request or a.openapi or a.mass_file)
+    if target_requested and not a.authorized:
+        print(c("Refusing target activity without authorization confirmation.", "red"))
+        print("Only test assets you own or have explicit written permission to test.")
+        print("Re-run with --authorized once scope is confirmed.")
+        sys.exit(2)
 
     if (not a.url and not a.raw_request and not a.openapi
             and not a.dump_generated and not a.mass_file):
@@ -3106,12 +3111,6 @@ def main():
             (obs.get("status"), obs.get("reflected")))
         print(c("[probe] %s" % probe_msg, "dim"))
         print(c(tip, "yellow"))
-
-    if not a.authorized:
-        print(c("Refusing to run without authorization confirmation.", "red"))
-        print("Only test assets you own or have explicit written permission to test.")
-        print("Re-run with --authorized once scope is confirmed.")
-        sys.exit(2)
 
     headers = {}
     for h in a.header:

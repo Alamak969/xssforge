@@ -502,14 +502,24 @@ class BrowserPool:
         exec_logs = _exec_logs(proof_logs, token, page_host)
         if exec_logs:
             return {"hit": True, "logs": proof_logs,
+                    "evidence": {"execution_proof": exec_logs,
+                                 "sink_observation": [], "classification": "execution_proven"},
                     "detail": "execution: " + " ".join(str(x) for x in exec_logs)[:240]}
         if any("SyntaxError" in str(x) for x in proof_logs):
             return {"hit": False, "logs": logs, "syntax_error": True,
                     "detail": "script executed but payload mangled (SyntaxError): " + blob[:200]}
         if proof_logs:
+            # Sink/API instrumentation is observational evidence, not proof that
+            # attacker-controlled JavaScript executed. Keep this distinction
+            # explicit so downstream reporting cannot overstate a finding.
             return {"hit": False, "logs": proof_logs,
+                    "evidence": {"execution_proof": [], "sink_observation": proof_logs,
+                                 "classification": "sink_observed_execution_unproven"},
                     "detail": "JS activity without execution proof: " + blob[:200]}
-        return {"hit": False, "logs": [], "detail": detail or "no execution"}
+        return {"hit": False, "logs": [],
+                "evidence": {"execution_proof": [], "sink_observation": [],
+                             "classification": "no_signal"},
+                "detail": detail or "no execution; instrumentation may be bypassed"}
 
     def _verify_form(self, url, field, value, submit, token, screenshot_path=""):
         """Fill an on-page form field, click its submit control, and collect proof.
@@ -635,19 +645,29 @@ class BrowserPool:
         for marker in win_markers:
             if marker in page_text:
                 return {"hit": True, "logs": logs,
+                        "evidence": {"execution_proof": [], "sink_observation": [],
+                                     "challenge_proof": marker,
+                                     "classification": "challenge_success_signal"},
                         "detail": "challenge win marker: %s" % marker}
         page_host = urlparse(url).hostname or ""
         exec_logs = _exec_logs(proof_logs, token, page_host)
         if exec_logs:
             return {"hit": True, "logs": proof_logs,
+                    "evidence": {"execution_proof": exec_logs,
+                                 "sink_observation": [], "classification": "execution_proven"},
                     "detail": "execution: " + " ".join(str(x) for x in exec_logs)[:240]}
         if any("SyntaxError" in str(x) for x in proof_logs):
             return {"hit": False, "logs": logs, "syntax_error": True,
                     "detail": "script executed but mangled (SyntaxError): " + blob[:200]}
         if proof_logs:
             return {"hit": False, "logs": proof_logs,
+                    "evidence": {"execution_proof": [], "sink_observation": proof_logs,
+                                 "classification": "sink_observed_execution_unproven"},
                     "detail": "JS activity without execution proof: " + blob[:200]}
-        return {"hit": False, "logs": logs, "detail": detail or "no execution"}
+        return {"hit": False, "logs": logs,
+                "evidence": {"execution_proof": [], "sink_observation": [],
+                             "classification": "no_signal"},
+                "detail": detail or "no execution; instrumentation may be bypassed"}
 
     def _collect(self, driver, token, timeout=3.5):
         end = time.time() + timeout
