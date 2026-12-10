@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import itertools
+import secrets
 
 import xf_points
 import xf_waf
@@ -89,8 +90,13 @@ def classify(resp, canary, requested_url="", baseline_body=""):
     if requested_url and final:
         from urllib.parse import urlparse
         a, b = urlparse(requested_url), urlparse(final)
-        if (a.netloc and b.netloc and a.netloc != b.netloc) or \
-           (a.path and b.path and a.path != b.path):
+        cross_origin = bool(a.netloc and b.netloc and a.netloc != b.netloc)
+        path_changed = bool(a.path and b.path and a.path != b.path)
+        # Only a cross-origin hop is unambiguously a redirect. A same-host path
+        # change (login redirect, /user/bob -> /user/bob/, slug normalization)
+        # is common in normal apps; if the canary survives in the final body it
+        # is a rendering result, not a filter verdict.
+        if cross_origin or (path_changed and canary not in body):
             return "REDIRECT"
     if canary not in body:
         return "STRIPPED"
@@ -121,7 +127,9 @@ def _probe_seeded(prober, profile):
     exposes it, and minimization trims it to the shortest rejected substring.
     """
     for rule in SEED_RULES:
-        if rule in profile["blocked_rules"]:
+        # Skip seeds already covered by a known (smaller) rejected substring, so
+        # the comparison is normalized on minimized forms rather than raw seeds.
+        if any(r in rule for r in profile["blocked_rules"]):
             continue
         if prober.verdict(rule) != "BLOCKED":
             continue
@@ -132,9 +140,12 @@ def _probe_seeded(prober, profile):
 
 
 def minimize(test_fn, parts):
-    """Greedily shrink a blocked token list to the shortest rejected substring.
+    """Greedily shrink a blocked token list to a short rejected substring.
 
-    test_fn(s) -> True when s is blocked. Parts are kept in order.
+    test_fn(s) -> True when s is blocked. Parts are kept in order. This is a
+    cost-bounded heuristic: it is order-dependent and can stop at a longer
+    string than the true minimum when two disjoint rejected substrings overlap
+    the parts. Good enough for payload ordering; not a proof of minimality.
     """
     parts = list(parts)
     i = 0
@@ -154,7 +165,7 @@ class _Prober:
         self.factory, self.limiter, self.opts, self.point = factory, limiter, opts, point
         self.budget = budget
         self.sent = 0
-        self.canary = "fi" + __import__("secrets").token_hex(4)
+        self.canary = "fi" + secrets.token_hex(4)
         self.baseline_body = ""
         self.baseline_status = 200
         self.requested_url = ""
@@ -220,6 +231,15 @@ def infer(factory, limiter, opts, points, max_points=2, budget=MAX_REQUESTS_DEFA
         for name in base_fp.get("waf") or []:
             if name not in profile["waf"]:
                 profile["waf"].append(name)
+        # Veto inference when the baseline itself is a block/challenge page.
+        # Some JS challenges echo query params, so "canary in body" alone does
+        # not prove the response is the real application.
+        if base_fp.get("blocked") or base_fp.get("challenge"):
+            profile["inert"].append({
+                "point": point.label, "status": prober.baseline_status,
+                "reason": "baseline is a block/challenge page; verdicts unreliable"})
+            profile["requests"] += prober.sent
+            continue
 
         point_res = {"point": point.label, "tokens": {}, "blocked": [], "pass": []}
         for name, token in TOKENS:
@@ -237,12 +257,22 @@ def infer(factory, limiter, opts, points, max_points=2, budget=MAX_REQUESTS_DEFA
         # Cheap probes run before expensive ones; each depth is skipped once the
         # request budget is mostly spent so the payload phase is not starved.
         if maximize:
-            _probe_seeded(prober, profile)
+            # Seeding is cheap per probe but minimization costs several calls;
+            # do not start it once the budget is mostly spent.
+            if prober.sent < prober.budget * 0.7:
+                _probe_seeded(prober, profile)
             passing = [t for t in COMBINE_TOKENS if prober.verdict(t) == "PASS"]
+            # Blind combinations are low-signal compared to the seeded families;
+            # cap the token set and give them at most a quarter of the budget.
+            passing = passing[:16]
+            combo_cap = min(int(prober.budget * 0.7),
+                            prober.sent + int(prober.budget * 0.25))
             for depth in (2, 3):
-                if prober.sent >= prober.budget * 0.7:
+                if prober.sent >= combo_cap:
                     break  # save budget for the payload phase
                 for combo in itertools.combinations(passing, depth):
+                    if prober.sent >= combo_cap:
+                        break  # per-combo gate: never blow the budget
                     s = "".join(combo)
                     if len(s) > 40 or prober.verdict(s) != "BLOCKED":
                         continue
