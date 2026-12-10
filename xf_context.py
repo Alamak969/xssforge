@@ -442,11 +442,33 @@ def _js_quote(text, start, end):
     return quote
 
 
+_STRONG_CTX = ("html", "attr_dq", "attr_sq", "attr_unquoted", "attr_name",
+               "script", "script_string", "rcdata", "svg")
+
+
 def classify(body, token):
-    """Classify the first occurrence of token; return (context_dict, index)."""
-    for idx in reflection_offsets(body, token):
-        return classify_at(body, idx), idx
-    return None, -1
+    """Classify a token reflection, preferring an injectable occurrence.
+
+    A parameter is often echoed in several places at once: as a link href
+    (``filterSubCategory=<token>``), as a template expression, and inside a
+    hidden input value. Returning the *first* occurrence picked a
+    non-injectable href and the corpus then tested URL payloads against a
+    parameter that was really echoed into an attribute (arabterm's
+    ``filterSubCategory``). Keep the first occurrence when it is already
+    injectable; otherwise prefer the strongest injectable context.
+    """
+    ctxs = [(classify_at(body, idx), idx)
+            for idx in reflection_offsets(body, token)]
+    if not ctxs:
+        return None, -1
+    first, fidx = ctxs[0]
+    if (first or {}).get("context") in _STRONG_CTX:
+        return first, fidx
+    for want in _STRONG_CTX:
+        for ctx, idx in ctxs:
+            if (ctx or {}).get("context") == want:
+                return ctx, idx
+    return first, fidx
 
 
 _PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")

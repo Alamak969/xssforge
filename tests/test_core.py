@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import payloads as P
+import xf_browser
 import xf_context
 import xf_mutate
 import xf_openapi
@@ -201,6 +202,79 @@ class RawRequestLineTests(unittest.TestCase):
         self.assertTrue(X.Options().raw_auto)
         self.assertFalse(parser.parse_args(["--no-raw-auto"]).raw_auto)
         self.assertTrue(parser.parse_args(["--raw-inject"]).raw_inject)
+
+
+class FakeDriver:
+    """Minimal Selenium stand-in for _block_reason unit tests."""
+
+    def __init__(self, title="", text="", url="", elements=()):
+        self._title = title
+        self._text = text
+        self._url = url
+        self._elements = list(elements)
+
+    @property
+    def title(self):
+        return self._title
+
+    @property
+    def current_url(self):
+        return self._url
+
+    def execute_script(self, *_a, **_k):
+        return self._text
+
+    def find_elements(self, *_a, **_k):
+        return self._elements
+
+
+class BlockReasonTests(unittest.TestCase):
+    def test_recaptcha_widget_on_content_page_is_not_blocked(self):
+        # myfaqbase.com embeds Google's invisible reCAPTCHA anchor frame on an
+        # ordinary results page; the element alone must not look like a WAF
+        # interstitial or every verified hit is discarded.
+        d = FakeDriver(title="myfaqbase.com - No frills IT knowledge base",
+                       text="Search results " * 200,
+                       url="https://myfaqbase.com/index.php",
+                       elements=[object()])
+        self.assertIsNone(xf_browser._block_reason(d))
+
+    def test_cloudflare_interstitial_is_blocked(self):
+        d = FakeDriver(title="Just a moment...",
+                       text="Verifying you are human. This may take a few seconds.",
+                       url="https://target.example/cdn-cgi/challenge",
+                       elements=[object()])
+        self.assertIsNotNone(xf_browser._block_reason(d))
+
+    def test_empty_challenge_page_is_blocked(self):
+        d = FakeDriver(title="Attention Required! | Cloudflare",
+                       text="", url="https://target.example/x",
+                       elements=[])
+        self.assertIsNotNone(xf_browser._block_reason(d))
+
+
+class MultiReflectionContextTests(unittest.TestCase):
+    def test_prefers_attribute_over_href_echo(self):
+        # arabterm: the token is echoed in language-switch hrefs first, and only
+        # later inside a hidden input value. The attribute is the injectable
+        # sink, so classify must not stop at the href.
+        body = (
+            '<a href="index.php?id=41&amp;L=0&amp;cat=TOKEN">en</a>'
+            '<a href="index.php?id=41&amp;L=1&amp;cat=TOKEN">de</a>'
+            '<input type="hidden" name="cat" value="TOKEN" />'
+        )
+        ctx, _ = xf_context.classify(body, "TOKEN")
+        self.assertEqual(ctx.get("context"), "attr_dq")
+
+    def test_keeps_first_occurrence_when_already_injectable(self):
+        body = '<div>TOKEN</div><input value="TOKEN">'
+        ctx, _ = xf_context.classify(body, "TOKEN")
+        self.assertEqual(ctx.get("context"), "html")
+
+    def test_single_href_reflection_stays_url(self):
+        body = '<a href="/next?q=TOKEN">go</a>'
+        ctx, _ = xf_context.classify(body, "TOKEN")
+        self.assertEqual(ctx.get("context"), "url")
 
 
 class MutationTests(unittest.TestCase):

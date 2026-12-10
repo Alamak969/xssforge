@@ -181,7 +181,15 @@ _BLOCK_MARKERS = (
 
 
 def _block_reason(driver):
-    """Detect WAF/bot challenge pages that silently invalidate browser proof."""
+    """Detect WAF/bot challenge pages that silently invalidate browser proof.
+
+    A bare reCAPTCHA/hCaptcha iframe is NOT a challenge page: countless ordinary
+    pages embed one for a login or comment box (myfaqbase.com embeds Google's
+    invisible reCAPTCHA anchor frame). Element-based detection therefore only
+    fires when the page carries almost no visible text — i.e. the document
+    really is the interstitial, not a content page that happens to include a
+    widget.
+    """
     try:
         title = (driver.title or "").lower()
         text = driver.execute_script(
@@ -190,10 +198,11 @@ def _block_reason(driver):
         url = (driver.current_url or "").lower()
     except Exception:
         return None
+    short_page = len(text) < 1200
     try:
-        if driver.find_elements("css selector", "#cf-challenge-running, .cf-browser-verification, "
-                                                 ".g-recaptcha, iframe[src*='challenge'], "
-                                                 "iframe[src*='captcha']"):
+        if short_page and driver.find_elements(
+                "css selector", "#cf-challenge-running, .cf-browser-verification, "
+                                "iframe[src*='challenge'], iframe[src*='captcha']"):
             return "challenge/captcha element"
     except Exception:
         pass
@@ -204,13 +213,7 @@ def _block_reason(driver):
     # Words like "captcha" or "forbidden" also appear on ordinary pages (login
     # forms, docs, error messages), so only trust them as body text when the
     # page looks like a challenge: very little visible text.
-    has_login_form = False
-    try:
-        has_login_form = bool(driver.find_elements(
-            "css selector", "input[type=password], form#loginform, form[name*=login i]"))
-    except Exception:
-        pass
-    if len(text) < 1200:
+    if short_page:
         for marker in _BLOCK_MARKERS:
             # "captcha" appears in ordinary page menus/docs (DVWA, dashboards).
             # Only a real challenge element or "verify you are human" counts;
@@ -454,6 +457,23 @@ class BrowserPool:
                 driver.execute_script(script)
             blocked = _block_reason(driver)
             if blocked:
+                # Heuristics must never beat a real execution proof: some
+                # content pages carry a captcha widget, and an alert still
+                # fired. Collect first, and only report "blocked" if nothing
+                # executed.
+                try:
+                    early = self._collect(driver, token, 1.5)
+                except Exception:
+                    early = []
+                early_proof = [x for x in early
+                               if not _is_url_echo_network(str(x))]
+                early_exec = _exec_logs(
+                    early_proof, token,
+                    urlparse(self._origin(point.url)).hostname or "")
+                if early_exec:
+                    return {"hit": True, "logs": early_proof,
+                            "detail": "execution: " +
+                                      " ".join(str(x) for x in early_exec)[:240]}
                 return {"hit": False, "logs": [], "error": True,
                         "blocked": True, "reason": blocked,
                         "detail": "browser blocked by challenge: %s" % blocked}

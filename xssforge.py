@@ -1585,7 +1585,12 @@ def scan_point(point, opts, shared_state):
         result["csti_findings"] = csti
         result["candidates"].extend(csti)
         result["reflected"] = True
-        result["context"] = "csti"
+        # Do NOT set result["context"] = "csti" here. A CSTI expression being
+        # reflected does not mean the only reachable sink is a template: the
+        # same parameter is often echoed into an HTML attribute too (arabterm's
+        # filterSubCategory lands in a hidden input value). Overriding the
+        # context switched the whole corpus to template payloads and skipped
+        # the plain `"><svg onload=...>` breakout that actually executes.
         if not opts.quiet:
             emit(c("    + CSTI candidate: %s" % csti[0]["detail"], "yellow"))
     if token not in body and not csti:
