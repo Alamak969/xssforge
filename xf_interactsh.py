@@ -20,9 +20,6 @@ import threading
 import time
 
 import requests
-import urllib3
-
-urllib3.disable_warnings()
 
 try:
     from cryptography.hazmat.primitives import hashes, serialization
@@ -58,7 +55,11 @@ class Interactsh:
         self.server = ""
         self.token = token
         self.timeout = timeout
-        self.scheme = scheme
+        self.insecure = bool(insecure)
+        self.scheme = scheme if scheme in ("https", "http") else "https"
+        if self.scheme == "http" and not self.insecure:
+            self.error = "plain HTTP requires explicit insecure=True opt-in"
+            return
         self._lock = threading.Lock()
         self._seen = set()
         self.hits = []
@@ -66,6 +67,7 @@ class Interactsh:
         self.secret = secrets.token_hex(16)
         self.domain = ""
         self.session = requests.Session()
+        self.session.verify = not self.insecure
         self.session.headers.update({
             "User-Agent": "xssforge-interactsh/1.0",
             "Content-Type": "application/json",
@@ -83,7 +85,13 @@ class Interactsh:
         self.public_key = base64.b64encode(pem).decode()
         candidates = [server] if server else list(DEFAULT_SERVERS)
         for srv in candidates:
-            srv = srv.strip().lstrip(".").replace("https://", "").replace("http://", "")
+            srv = srv.strip().lstrip(".")
+            if srv.startswith(("https://", "http://")):
+                supplied_scheme, srv = srv.split("://", 1)
+                if supplied_scheme == "http" and not self.insecure:
+                    self.error = "plain HTTP requires explicit insecure=True opt-in"
+                    continue
+                self.scheme = supplied_scheme
             srv = srv.rstrip("/")
             if not srv:
                 continue
@@ -99,16 +107,17 @@ class Interactsh:
         self.domain = "%s.%s" % (self.correlation_id, server)
         body = {"public-key": self.public_key, "secret-key": self.secret,
                 "correlation-id": self.correlation_id}
-        for scheme in ("https", "http"):
-            url = "%s://%s/register" % (scheme, server)
-            try:
-                r = self.session.post(url, json=body, timeout=self.timeout,
-                                      verify=False)
-                if r.status_code == 200 and "success" in (r.text or "").lower():
-                    self.scheme = scheme
-                    return True
-            except Exception as e:
-                self.error = str(e)[:160]
+        # Never downgrade automatically. HTTP is available only when the
+        # caller explicitly opts into insecure transport and selects scheme=http.
+        scheme = self.scheme
+        url = "%s://%s/register" % (scheme, server)
+        try:
+            r = self.session.post(url, json=body, timeout=self.timeout,
+                                  verify=not self.insecure)
+            if r.status_code == 200 and "success" in (r.text or "").lower():
+                return True
+        except Exception as e:
+            self.error = str(e)[:160]
         return False
 
     def _decrypt(self, aes_key_b64, data_b64):
@@ -128,7 +137,7 @@ class Interactsh:
         url = "%s://%s/poll?id=%s&secret=%s" % (
             self.scheme, self.server, self.correlation_id, self.secret)
         try:
-            r = self.session.get(url, timeout=self.timeout, verify=False)
+            r = self.session.get(url, timeout=self.timeout, verify=not self.insecure)
             obj = r.json()
         except Exception as e:
             self.error = str(e)[:160]
@@ -185,6 +194,6 @@ class Interactsh:
             self.session.post("%s://%s/deregister" % (self.scheme, self.server),
                               json={"correlation-id": self.correlation_id,
                                     "secret-key": self.secret},
-                              timeout=self.timeout, verify=False)
+                              timeout=self.timeout, verify=not self.insecure)
         except Exception:
             pass

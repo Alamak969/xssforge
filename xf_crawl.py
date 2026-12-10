@@ -4,6 +4,13 @@ from collections import deque
 from urllib.parse import urlparse, urljoin, urlunparse, parse_qsl
 
 try:
+    import tldextract
+    _PSL = tldextract.TLDExtract(suffix_list_urls=())
+except ImportError:  # fail closed for subdomain expansion without PSL data
+    tldextract = None
+    _PSL = None
+
+try:
     from bs4 import BeautifulSoup
 except ImportError:
     BeautifulSoup = None
@@ -26,7 +33,20 @@ class Crawler:
     def __init__(self, session, opts):
         self.session = session
         self.opts = opts
-        self.seed_host = urlparse(opts.url).netloc.lower()
+        seed = urlparse(opts.url)
+        if (seed.scheme not in ("http", "https") or not seed.hostname
+                or seed.username is not None or seed.password is not None):
+            raise ValueError("crawl seed must be an absolute HTTP(S) URL without credentials")
+        try:
+            seed_port = seed.port
+        except ValueError as exc:
+            raise ValueError("crawl seed has an invalid port") from exc
+        self.seed_scheme = seed.scheme.lower()
+        self.seed_host = seed.hostname.rstrip(".").lower()
+        self.seed_port = seed_port or (443 if self.seed_scheme == "https" else 80)
+        self.seed_domain = ""
+        if _PSL is not None:
+            self.seed_domain = _PSL(self.seed_host).top_domain_under_public_suffix
         self.urls = []
         self.forms = []
         self.notes = []
@@ -34,16 +54,27 @@ class Crawler:
         self._seen_forms = set()
 
     def _same_scope(self, url):
-        p = urlparse(url)
-        if p.scheme not in ("http", "https"):
+        try:
+            p = urlparse(url)
+            if (p.scheme.lower() not in ("http", "https") or not p.hostname
+                    or p.username is not None or p.password is not None):
+                return False
+            port = p.port or (443 if p.scheme.lower() == "https" else 80)
+        except (TypeError, ValueError):
             return False
-        host = p.netloc.lower()
+        host = p.hostname.rstrip(".").lower()
+        if p.scheme.lower() != self.seed_scheme or port != self.seed_port:
+            return False
         if host == self.seed_host:
             return True
-        if getattr(self.opts, "crawl_subdomains", False):
-            root = ".".join(self.seed_host.split(".")[-2:])
-            return host == root or host.endswith("." + root)
-        return False
+        if not getattr(self.opts, "crawl_subdomains", False) or not self.seed_domain:
+            return False
+        if tldextract is None:
+            return False
+        extracted = _PSL(host)
+        candidate_domain = extracted.top_domain_under_public_suffix
+        return bool(candidate_domain and candidate_domain == self.seed_domain
+                    and (host == self.seed_domain or host.endswith("." + self.seed_domain)))
 
     def _clean(self, url):
         url = url.split("#", 1)[0]
