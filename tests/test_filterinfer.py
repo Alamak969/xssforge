@@ -67,9 +67,10 @@ def test_minimize_finds_shortest_rule():
 
 # ---- classification -------------------------------------------------------
 class _R:
-    def __init__(self, status=200, text="", url="", headers=None):
+    def __init__(self, status=200, text="", url="", headers=None, history=None):
         self.status_code, self.text, self.url = status, text, url
         self.headers = headers or {}
+        self.history = history or []
 
 
 def test_classify_block_and_strip():
@@ -77,6 +78,33 @@ def test_classify_block_and_strip():
     assert fi.classify(_R(200, "nothing"),
                        "can") == "STRIPPED"
     assert fi.classify(_R(200, "hit can here"), "can") == "PASS"
+
+
+def test_classify_same_path_login_redirect_is_redirect():
+    # /path?q=canary -> 302 /path (query dropped, same path): the canary is
+    # gone because of a redirect, not a filter strip.
+    resp = _R(200, "please log in", "http://t/path",
+              history=[_R(302, "", "http://t/path")])
+    assert fi.classify(resp, "can", "http://t/path?q=can") == "REDIRECT"
+
+
+def test_classify_same_path_redirect_without_history_is_stripped():
+    # No followed-hop evidence and the path is unchanged: cannot call it a
+    # redirect, so keep the honest STRIPPED verdict.
+    resp = _R(200, "please log in", "http://t/path")
+    assert fi.classify(resp, "can", "http://t/path?q=can") == "STRIPPED"
+
+
+def test_classify_path_normalization_with_canary_is_pass():
+    resp = _R(200, "render can", "http://t/user/bob/",
+              history=[_R(301, "", "http://t/user/bob")])
+    assert fi.classify(resp, "can", "http://t/user/bob") == "PASS"
+
+
+def test_classify_cross_origin_redirect_is_redirect():
+    resp = _R(200, "sso", "https://idp.example/login",
+              history=[_R(302, "", "https://idp.example/login")])
+    assert fi.classify(resp, "can", "http://t/path?q=can") == "REDIRECT"
 
 
 # ---- payload ordering -----------------------------------------------------
@@ -191,6 +219,37 @@ def test_live_inference_finds_onload_confirm_rule():
     ranked = pf.rank(profile)
     assert ranked[0]["strategy"] in ("set-attributeName-onload",
                                      "set-attributeName-onload-spaced")
+
+
+class _RedirectServer:
+    """Baseline reflects, but banned tokens bounce to a same-path login gate."""
+
+    RULE = "onload"
+
+    def get(self):
+        return self
+
+    def request(self, **kwargs):
+        q = parse_qs(urlparse(kwargs["url"]).query).get("q", [""])[0]
+        base = kwargs["url"].split("?", 1)[0]
+        if self.RULE in q:
+            return _R(200, "please log in", base,
+                      history=[_R(302, "", base)])
+        return _R(200, "<html>echo: %s</html>" % q, kwargs["url"])
+
+
+def test_live_same_path_redirect_is_not_a_phantom_filter_rule():
+    """A same-path login redirect must not be recorded as a stripped token.
+
+    Before the fix the canary-less login page was classified STRIPPED, so
+    'onload' (and its combinations) entered blocked_rules and payload ordering
+    was skewed toward a filter that does not exist.
+    """
+    profile = fi.infer(_RedirectServer(), _RLimiter(), _Opts(), [_q_point()],
+                       max_points=1, budget=200)
+    assert profile["blocked_rules"] == [], profile["blocked_rules"]
+    assert "onload" not in profile["blocked"]
+
 
 
 def test_stale_verdict_is_replaced():

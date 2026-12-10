@@ -78,6 +78,18 @@ def _final_url(resp):
     return str(getattr(resp, "url", "") or "")
 
 
+def _redirected(resp):
+    """True when the client followed at least one 3xx hop to build resp."""
+    for hop in (getattr(resp, "history", None) or []):
+        try:
+            code = int(getattr(hop, "status_code", 0) or 0)
+        except Exception:
+            code = 0
+        if 300 <= code < 400:
+            return True
+    return False
+
+
 def classify(resp, canary, requested_url="", baseline_body=""):
     """PASS / BLOCKED / STRIPPED / REDIRECT for one token probe."""
     status = _status(resp)
@@ -97,7 +109,14 @@ def classify(resp, canary, requested_url="", baseline_body=""):
         # change (login redirect, /user/bob -> /user/bob/, slug normalization)
         # is common in normal apps; if the canary survives in the final body it
         # is a rendering result, not a filter verdict.
-        if cross_origin or (path_changed and canary not in body):
+        if cross_origin:
+            return "REDIRECT"
+        # A login/consent gate can also redirect to the SAME path (it drops or
+        # rewrites the query, or bounces to /path?next=/path). Without the
+        # canary that is a redirect, not a strip: treating it as STRIPPED feeds
+        # a phantom token rule into the filter profile. Use the followed-hop
+        # history to tell it apart, since the path alone cannot.
+        if canary not in body and (path_changed or _redirected(resp)):
             return "REDIRECT"
     if canary not in body:
         return "STRIPPED"
