@@ -3228,8 +3228,9 @@ def main():
         if not bp.available:
             emit(c("browser: unavailable (%s)" % bp.error, "yellow"))
         else:
-            emit("browser: %schromium pool=%d" %
+            emit("browser: %s%s pool=%d" %
                  ("visible " if getattr(opts, "headed", False) else "headless ",
+                  getattr(bp, "_engine", "chromium"),
                   opts.browser_pool))
     if opts.encode:
         emit("encoders: %s" % ", ".join(opts.encode))

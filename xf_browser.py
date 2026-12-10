@@ -1,5 +1,6 @@
-"""Headless-browser execution proof for xssforge (Selenium + Chromium)."""
+"""Headless-browser execution proof for xssforge (Selenium + Chromium/Firefox)."""
 import json
+import os
 import queue
 import secrets
 import shutil
@@ -14,6 +15,8 @@ try:
     from selenium.webdriver.common.keys import Keys
     from selenium.webdriver.chrome.options import Options as ChromeOptions
     from selenium.webdriver.chrome.service import Service
+    from selenium.webdriver.firefox.options import Options as FirefoxOptions
+    from selenium.webdriver.firefox.service import Service as FirefoxService
     HAVE_SELENIUM = True
 except ImportError:
     HAVE_SELENIUM = False
@@ -233,51 +236,88 @@ class BrowserPool:
         self._lock = threading.Lock()
         self._created = 0
         self._all = []
-        self._chromedriver = shutil.which("chromedriver")
-        self._binary = next((shutil.which(b) for b in
-                             ("chromium", "chromium-browser", "google-chrome",
-                              "google-chrome-stable") if shutil.which(b)), None)
+        # Engine selectable with XSSFORGE_BROWSER=firefox (default: chromium).
+        self._engine = (os.environ.get("XSSFORGE_BROWSER") or "chromium").lower()
+        if self._engine in ("firefox", "ff", "gecko"):
+            self._engine = "firefox"
+            self._chromedriver = shutil.which("geckodriver")
+            self._binary = next((shutil.which(b) for b in
+                                 ("firefox", "firefox-esr") if shutil.which(b)), None)
+        else:
+            self._engine = "chromium"
+            self._chromedriver = shutil.which("chromedriver")
+            self._binary = next((shutil.which(b) for b in
+                                 ("chromium", "chromium-browser", "google-chrome",
+                                  "google-chrome-stable") if shutil.which(b)), None)
         self.browser_version = ""
         self.automation_version = xf_verify.automation_version()
         self.error = None
         if not HAVE_SELENIUM:
             self.error = "selenium not installed"
         elif not self._chromedriver:
-            self.error = "chromedriver not found"
+            self.error = "%s not found" % ("geckodriver" if self._engine == "firefox"
+                                           else "chromedriver")
         elif not self._binary:
-            self.error = "chromium/chrome not found"
+            self.error = "%s browser not found" % self._engine
 
     @property
     def available(self):
         return self.error is None
 
     def _new_driver(self):
-        o = ChromeOptions()
-        if not getattr(self.opts, "headed", False):
-            o.add_argument("--headless=new")
-        o.add_argument("--no-sandbox")
-        o.add_argument("--disable-gpu")
-        o.add_argument("--disable-dev-shm-usage")
-        o.add_argument("--disable-extensions")
-        o.add_argument("--mute-audio")
-        o.add_argument("--window-size=1366,900")
-        o.add_argument("--disable-background-networking")
-        o.add_argument("--no-first-run")
-        o.add_argument("--no-default-browser-check")
-        if self.opts.insecure:
-            o.add_argument("--ignore-certificate-errors")
-        if getattr(self.opts, "proxy", ""):
-            o.add_argument("--proxy-server=%s" % self.opts.proxy)
-        if getattr(self.opts, "auth_user", ""):
-            pass
-        o.binary_location = self._binary
-        o.add_experimental_option("excludeSwitches", ["enable-automation"])
-        try:
-            o.set_capability("unhandledPromptBehavior", "accept")
-        except Exception:
-            pass
-        service = Service(executable_path=self._chromedriver)
-        d = webdriver.Chrome(service=service, options=o)
+        if self._engine == "firefox":
+            o = FirefoxOptions()
+            if not getattr(self.opts, "headed", False):
+                o.add_argument("-headless")
+            o.binary_location = self._binary
+            try:
+                o.set_capability("unhandledPromptBehavior", "ignore")
+            except Exception:
+                pass
+            if self.opts.insecure:
+                o.set_preference("acceptInsecureCerts", True)
+            if getattr(self.opts, "proxy", ""):
+                p = self.opts.proxy
+                if "://" in p:
+                    p = p.split("://", 1)[1]
+                host, _, port = p.partition(":")
+                try:
+                    o.set_preference("network.proxy.type", 1)
+                    o.set_preference("network.proxy.http", host)
+                    o.set_preference("network.proxy.http_port", int(port or 80))
+                    o.set_preference("network.proxy.ssl", host)
+                    o.set_preference("network.proxy.ssl_port", int(port or 80))
+                except Exception:
+                    pass
+            service = FirefoxService(executable_path=self._chromedriver)
+            d = webdriver.Firefox(service=service, options=o)
+        else:
+            o = ChromeOptions()
+            if not getattr(self.opts, "headed", False):
+                o.add_argument("--headless=new")
+            o.add_argument("--no-sandbox")
+            o.add_argument("--disable-gpu")
+            o.add_argument("--disable-dev-shm-usage")
+            o.add_argument("--disable-extensions")
+            o.add_argument("--mute-audio")
+            o.add_argument("--window-size=1366,900")
+            o.add_argument("--disable-background-networking")
+            o.add_argument("--no-first-run")
+            o.add_argument("--no-default-browser-check")
+            if self.opts.insecure:
+                o.add_argument("--ignore-certificate-errors")
+            if getattr(self.opts, "proxy", ""):
+                o.add_argument("--proxy-server=%s" % self.opts.proxy)
+            if getattr(self.opts, "auth_user", ""):
+                pass
+            o.binary_location = self._binary
+            o.add_experimental_option("excludeSwitches", ["enable-automation"])
+            try:
+                o.set_capability("unhandledPromptBehavior", "accept")
+            except Exception:
+                pass
+            service = Service(executable_path=self._chromedriver)
+            d = webdriver.Chrome(service=service, options=o)
         try:
             self.browser_version = str(d.capabilities.get("browserVersion") or "")
         except Exception:
@@ -408,8 +448,13 @@ class BrowserPool:
                 driver.switch_to.alert.dismiss()
             except Exception:
                 pass
-            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument",
-                                   {"source": _init_js(token)})
+            try:
+                driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument",
+                                       {"source": _init_js(token)})
+            except Exception:
+                # Firefox/WebDriver without CDP: fall back to dialog detection
+                # in _collect (the pre-load hook is Chromium-only).
+                pass
             self._set_cookies(driver, point.url)
             loc = point.location
             if loc in ("query", "fragment", "path"):
@@ -482,7 +527,10 @@ class BrowserPool:
                 driver.execute_script(_poke_js(token))
             except Exception:
                 pass
-            self._real_click(driver, token)
+            try:
+                self._real_click(driver, token)
+            except Exception:
+                pass
             logs = self._collect(driver, token, getattr(self.opts, "browser_wait", 3.5))
         except Exception as e:
             detail = "browser error: %s" % str(e)[:180]
@@ -545,8 +593,13 @@ class BrowserPool:
                 driver.switch_to.alert.dismiss()
             except Exception:
                 pass
-            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument",
-                                   {"source": _init_js(token)})
+            try:
+                driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument",
+                                       {"source": _init_js(token)})
+            except Exception:
+                # Firefox/WebDriver without CDP: fall back to dialog detection
+                # in _collect (the pre-load hook is Chromium-only).
+                pass
             self._set_cookies(driver, url)
             driver.get(url)
             el = None
@@ -673,6 +726,16 @@ class BrowserPool:
         end = time.time() + timeout
         out = []
         while time.time() < end:
+            # Cross-browser: a real dialog left open (Firefox has no CDP hook)
+            # is direct execution proof.
+            try:
+                a = driver.switch_to.alert
+                txt = a.text or ""
+                a.dismiss()
+                out.append("alert:" + txt)
+                return out
+            except Exception:
+                pass
             try:
                 out = driver.execute_script("return window.__xf||[]") or []
             except Exception:
