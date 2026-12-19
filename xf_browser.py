@@ -34,8 +34,8 @@ def _is_url_echo_network(entry):
         return False
     analytics = ("google-analytics", "googletagmanager", "analytics.google",
                  "doubleclick", "googleadservices", "facebook.com/tr",
-                 "googlesyndication", "matomo", "piwik",
-                 "hotjar", "segment.io", "mixpanel")
+                 "googlesyndication", "/g/collect", "/ccm/collect",
+                 "matomo", "piwik", "hotjar", "segment.io", "mixpanel")
     return any(a in low for a in analytics)
 
 
@@ -189,7 +189,21 @@ window.__xf=[];
 def _poke_js(token):
     return """
 (function(t){
+  function interactive(el){
+    try{
+      if(el.disabled)return false;
+      var tag=(el.tagName||'').toLowerCase();
+      if(tag==='input'&&String(el.type||'').toLowerCase()==='hidden')return false;
+      var cs=window.getComputedStyle?getComputedStyle(el):null;
+      if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'))return false;
+      if(cs&&cs.pointerEvents==='none'&&!el.hasAttribute('autofocus'))return false;
+      var r=el.getBoundingClientRect();
+      if(!r||(r.width<=0&&r.height<=0))return false;
+      return true;
+    }catch(e){return false}
+  }
   function hit(el){
+    if(!interactive(el))return;
     try{el.focus&&el.focus()}catch(e){}
     try{el.click&&el.click()}catch(e){}
     ['mouseover','pointerover','pointerrawupdate','mousedown','mouseup','click',

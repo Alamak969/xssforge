@@ -643,3 +643,31 @@ class PayloadFamilyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccuracyFixTests(unittest.TestCase):
+    def test_unquoted_attr_rejects_leading_quote(self):
+        import xssforge
+        ctx = {"context": "attr_unquoted"}
+        self.assertFalse(xssforge._payload_fits_context('"><svg onload=alert(1)>', ctx))
+        self.assertTrue(xssforge._payload_fits_context('x autofocus onfocus=alert(1)', ctx))
+        self.assertTrue(xssforge._payload_fits_context('><svg onload=alert(1)>', ctx))
+
+    def test_analytics_fetch_is_not_execution_proof(self):
+        import xf_browser
+        logs = ["fetch:https://www.google.com/g/collect?v=2&dl=https%3A%2F%2Fx%2Fzqabc123"]
+        self.assertEqual(xf_browser._exec_logs(logs, "zqabc123", "example.com"), [])
+
+    def test_event_handler_wordlist_selected(self):
+        import xssforge
+        files = xssforge._context_wordlists({"context": "script", "attr_event": True})
+        self.assertEqual(files[0], "context-event.txt")
+
+    def test_strict_json_response_detected(self):
+        import xssforge
+
+        class R:
+            headers = {"Content-Type": "application/json"}
+            text = '{"q":"<svg onload=alert(1)>"}'
+
+        self.assertTrue(xssforge._is_strict_json_response(R()))

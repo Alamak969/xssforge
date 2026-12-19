@@ -1,0 +1,6 @@
+alert(1)//
+;alert(1)//
+alert(1)
+window.alert(1)//
+alert`1`;alert(1)//
+[].constructor.constructor('alert(1)')()//

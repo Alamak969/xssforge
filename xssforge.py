@@ -637,6 +637,11 @@ def _context_wordlists(ctx, filter_profile=None, infer_profile=None):
     filter/WAF was fingerprinted)."""
     context = (ctx or {}).get("context") or "html"
     files = list(_WORDLIST_BY_CONTEXT.get(context, ["context-html.txt"]))
+    # Event-handler attributes (onclick="...", onfocus="...") are raw JS code,
+    # not a JS string: plain statement payloads work immediately, while
+    # quote-breakout string payloads fail with a SyntaxError.
+    if context == "script" and (ctx or {}).get("attr_event"):
+        files.insert(0, "context-event.txt")
     if filter_profile or infer_profile:
         files.append("waf-bypass.txt")
     return files
@@ -936,6 +941,23 @@ def _non_executable_content_type(ctype):
     if not ctype:
         return False
     return ctype in _NON_HTML_TYPES or ctype.startswith(_NON_HTML_PREFIXES)
+
+
+def _is_strict_json_response(resp):
+    """True for a top-level strict JSON body (application/json).
+
+    Browsers render a raw JSON response as text, never as an HTML document, so
+    markup reflected inside a JSON string cannot execute from this URL alone
+    (JSONP/callback responses are not strict JSON and stay testable).
+    """
+    ctype = (getattr(resp, "headers", {}) or {}).get("Content-Type") or ""
+    if "json" not in ctype.lower():
+        return False
+    try:
+        json.loads(getattr(resp, "text", "") or "")
+        return True
+    except Exception:
+        return False
 
 
 def _looks_blocked(resp):
@@ -1842,6 +1864,15 @@ def scan_point(point, opts, shared_state):
         if not opts.quiet:
             emit(c("    - Content-Type %s is not HTML — skipping executable "
                    "corpus" % resp_ctype.split(";", 1)[0].strip(), "dim"))
+        return result
+    if _is_strict_json_response(resp):
+        result["notes"].append(
+            "strict JSON response — markup stays inside a JSON string; "
+            "not executable as a top-level page (use --dom / --stored-url "
+            "if a page consumes it)")
+        if not opts.quiet:
+            emit(c("    - strict JSON response — skipping executable payload sweep",
+                   "dim"))
         return result
 
     # If the baseline is reflected inside an href/URL and a raw request target
