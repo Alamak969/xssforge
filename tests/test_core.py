@@ -143,6 +143,51 @@ class CorpusTests(unittest.TestCase):
         self.assertIn("%3C", val)
 
 
+class WafPayloadQualityTests(unittest.TestCase):
+    def test_waf_set_has_working_bases(self):
+        waf = P.PAYLOADS["waf"]
+        self.assertGreaterEqual(len(waf), 300)
+        bases = [p for n, p in waf if n == "bulk:waf-base"]
+        self.assertGreaterEqual(len(bases), 25)
+        for p in bases:
+            self.assertTrue("__M__" in p or "__B64__" in p or "__FCC__" in p, p)
+
+    def test_waf_set_has_no_dead_templates(self):
+        bad = ("on/**/", "<scr<!", "<scr<scr", "src=x/oN", "/src=x/",
+               "&#x20;/on", "charset=utf-7", "\uff1cscript")
+        for name, p in P.PAYLOADS["waf"]:
+            for b in bad:
+                self.assertNotIn(b, p, "%s: %s" % (name, p))
+
+    def test_comment_encoders_stay_executable(self):
+        p = "<img src=x onerror=alert('__M__')>"
+        for enc in ("comment", "comment-attr"):
+            out = P.ENCODERS[enc](p)
+            self.assertIn("alert", out)
+            self.assertRegex(out, r"alert\s*/\*\*/\s*\(")
+            self.assertNotIn("<scr<!---->ipt", out)
+            self.assertNotIn("on/**/error", out)
+        for name, out in P.bypass_variants(p, "html", 20):
+            self.assertNotIn("on/**/error", out, name)
+
+    def test_retokenize_plain_vs_encoded(self):
+        tok = "zqSCANTOKEN"
+        plain = "<img src=x onerror=alert('%s')>" % tok
+        v, t, changed = xf_browser.retokenize(plain, tok)
+        self.assertTrue(changed)
+        self.assertNotEqual(t, tok)
+        self.assertIn(t, v)
+        # base64 / charcode payloads carry no literal token -> keep it
+        for raw in ("<svg onload=eval(atob('__B64__'))>",
+                    "<img src=x onerror=eval(String.fromCharCode(__FCC__))>"):
+            val = P.canaryize(raw, tok)
+            self.assertNotIn(tok, val)
+            v, t, changed = xf_browser.retokenize(val, tok)
+            self.assertFalse(changed)
+            self.assertEqual(t, tok)
+            self.assertEqual(v, val)
+
+
 class ContextTests(unittest.TestCase):
     def test_html_context(self):
         ctx, idx = xf_context.classify("<html><body><div>TOKEN</div></body></html>", "TOKEN")

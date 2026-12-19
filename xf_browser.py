@@ -92,6 +92,20 @@ def _net_proof_host(entry):
         return ""
 
 
+def retokenize(value, token):
+    """Pick a fresh per-verification canary when the token is plain text.
+
+    Returns (value, token, randomized). Encoded canaries (``atob('__B64__')``,
+    ``String.fromCharCode(__FCC__)``, JS escapes) do not contain the literal
+    token, so ``str.replace`` cannot rewrite them: keep the scan token so the
+    alert that finally fires still matches the expected proof token.
+    """
+    if token and token in (value or ""):
+        vtok = "zq" + secrets.token_hex(8)
+        return value.replace(token, vtok), vtok, True
+    return value, token, False
+
+
 def _exec_logs(logs, token, page_host=""):
     """Proof entries that actually executed, not just received the canary.
 
@@ -436,10 +450,14 @@ class BrowserPool:
         # and produce a false CONFIRMED (seen on escaped contexts).
         # Stored XSS is the exception: the canary was persisted earlier, so the
         # token must be kept to match the already-stored payload.
+        randomized = False
         if not reuse_token:
-            vtok = "zq" + secrets.token_hex(8)
-            value = value.replace(token, vtok)
-            token = vtok
+            # Encoded canaries (atob('__B64__'), String.fromCharCode(__FCC__),
+            # JS escapes) do not contain the plain token, so a string replace
+            # would leave the OLD token in the payload while the verifier
+            # expects the new one -> false negative. retokenize() keeps the
+            # scan token in that case; the stale window log is cleared below.
+            value, token, randomized = retokenize(value, token)
         kwargs, display = xf_points.build_request(
             point, value, self.opts, raw=True if raw else None)
         try:
@@ -450,6 +468,12 @@ class BrowserPool:
         logs = []
         detail = ""
         try:
+            if not randomized and not reuse_token:
+                try:
+                    driver.execute_script(
+                        "try{window.__xf=[];window.__xfSeen=[]}catch(e){}")
+                except Exception:
+                    pass
             # Dismiss any alert dialog left open by a previous payload on this
             # pooled driver before navigating.
             try:
