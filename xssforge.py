@@ -846,7 +846,22 @@ def _payload_fits_context(payload, ctx):
                               or "<iframe" in low or "<object" in low
                               or "<math" in low or "<details" in low)
     if context in ("attr_dq", "attr_sq", "attr_unquoted", "attr_name"):
-        return has_angle or has_handler or has_scheme or payload[:1] in "'\""
+        p = payload.lstrip()
+        if context == "attr_unquoted":
+            # In an unquoted attribute value a leading quote is not a breakout:
+            # the HTML parser enters quoted-attribute mode right after "=" and
+            # swallows the rest of the tag. Real breakouts start with ">" or a
+            # space-separated event handler (x autofocus onfocus=...).
+            if p[:1] in ("'", '"'):
+                return False
+            return has_angle or has_handler or has_scheme
+        if context == "attr_dq":
+            # Only a double quote closes a double-quoted value; a leading
+            # single quote is literal text and cannot escape.
+            return (p[:1] == '"' and (has_angle or has_handler or has_scheme)) or has_scheme
+        if context == "attr_sq":
+            return (p[:1] == "'" and (has_angle or has_handler or has_scheme)) or has_scheme
+        return has_angle or has_handler or has_scheme or p[:1] in "'\""
     if context == "script_string":
         return ("</script" in low or "${" in payload or "\\u" in low
                 or any(ch in payload for ch in "'\"`+;"))
