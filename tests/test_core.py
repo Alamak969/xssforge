@@ -170,6 +170,16 @@ class WafPayloadQualityTests(unittest.TestCase):
         for name, out in P.bypass_variants(p, "html", 20):
             self.assertNotIn("on/**/error", out, name)
 
+    def test_frame_log_forwarding_hooks(self):
+        js = xf_browser._init_js("zqTOKEN")
+        self.assertIn("postMessage('__XF__:'+entry", js)
+        self.assertIn("addEventListener('message'", js)
+        self.assertIn("window.top.__xf.push(entry)", js)
+        self.assertIn("w.frames.length", open(
+            os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "xf_browser.py"),
+            encoding="utf-8").read())
+
     def test_retokenize_plain_vs_encoded(self):
         tok = "zqSCANTOKEN"
         plain = "<img src=x onerror=alert('%s')>" % tok

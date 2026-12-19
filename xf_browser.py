@@ -142,7 +142,31 @@ def _init_js(token):
     return """
 window.__xf=[];
 (function(tok){
-  function rec(t,a){try{window.__xf.push(t+':'+Array.prototype.slice.call(a).map(String).join('|'))}catch(e){}}
+  function rec(t,a){
+    var entry=t+':'+Array.prototype.slice.call(a).map(String).join('|');
+    try{window.__xf.push(entry)}catch(e){}
+    // srcdoc / same-origin child frames: alert() executes inside the child
+    // browsing context, so forward the record to the top window or the
+    // parent collector would never see it. Cross-origin frames (data:,
+    // sandboxed) cannot touch window.top.__xf, so postMessage a tagged copy.
+    try{
+      if(window.top&&window.top!==window){
+        if(window.top.__xf){window.top.__xf.push(entry)}
+        else{window.top.postMessage('__XF__:'+entry,'*')}
+      }
+    }catch(e){
+      try{window.top.postMessage('__XF__:'+entry,'*')}catch(e2){}
+    }
+  }
+  try{window.addEventListener('message',function(e){
+    try{
+      var d=e.data;
+      if(typeof d==='string'&&d.indexOf('__XF__:')===0){
+        var s=d.slice(7);
+        if(s.indexOf(tok)>=0&&window.__xf.indexOf(s)<0){window.__xf.push(s)}
+      }
+    }catch(e){}
+  }) }catch(e){}
   try{['alert','confirm','prompt','print'].forEach(function(k){window[k]=function(){rec(k,arguments);return undefined}})}catch(e){}
   try{var ol=console.log;console.log=function(){rec('log',arguments);return ol.apply(console,arguments)}}catch(e){}
   try{window.addEventListener('error',function(e){rec('error',[e.message])})}catch(e){}
@@ -774,7 +798,16 @@ class BrowserPool:
             except Exception:
                 pass
             try:
-                out = driver.execute_script("return window.__xf||[]") or []
+                raw = driver.execute_script(
+                    "var out=[],seen={};"
+                    "(function walk(w,d){try{"
+                    "var a=w.__xf||[];"
+                    "for(var i=0;i<a.length;i++){var k=String(a[i]);"
+                    "if(!seen[k]){seen[k]=1;out.push(k)}}"
+                    "if(d<4){for(var j=0;j<w.frames.length;j++){"
+                    "try{walk(w.frames[j],d+1)}catch(e){}}}}catch(e){}}"
+                    ")(window,0);return out;") or []
+                out = list(raw)
             except Exception:
                 out = []
             if token in " ".join(str(x) for x in out):

