@@ -362,6 +362,14 @@ class BrowserPool:
             o.add_argument("--disable-background-networking")
             o.add_argument("--no-first-run")
             o.add_argument("--no-default-browser-check")
+            try:
+                # Return at DOMContentLoaded instead of blocking on slow ads/
+                # analytics: SPA/article pages can take >8s to finish loading
+                # and a page-load timeout used to leave the verifier poking an
+                # empty document (false NO on real XSS).
+                o.page_load_strategy = "eager"
+            except Exception:
+                pass
             if self.opts.insecure:
                 o.add_argument("--ignore-certificate-errors")
             if getattr(self.opts, "proxy", ""):
@@ -468,6 +476,9 @@ class BrowserPool:
         self._dismiss_alert(driver)
         for el in els[:40]:
             try:
+                tag = (el.tag_name or "").lower()
+                if tag in ("form", "html", "body"):
+                    continue
                 html = el.get_attribute("outerHTML") or ""
             except Exception:
                 continue
@@ -553,8 +564,20 @@ class BrowserPool:
                         driver.get(kwargs["url"])
                     except Exception:
                         # Page-load timeout from slow ads does not mean the inline
-                        # payload failed: keep going and collect execution proofs.
-                        pass
+                        # payload failed: wait briefly for the DOM/token to appear
+                        # instead of poking an empty document.
+                        deadline = time.time() + min(6.0, max(2.0, float(self.opts.timeout)))
+                        while time.time() < deadline:
+                            try:
+                                ready = driver.execute_script(
+                                    "return !!(document.body && "
+                                    "document.body.innerHTML.indexOf(arguments[0])>=0)",
+                                    token)
+                                if ready:
+                                    break
+                            except Exception:
+                                pass
+                            time.sleep(0.25)
             elif loc == "cookie":
                 try:
                     driver.get(self._origin(point.url))
@@ -598,8 +621,14 @@ class BrowserPool:
                         "blocked": True, "reason": blocked,
                         "detail": "browser blocked by challenge: %s" % blocked}
             time.sleep(0.35)
+            pre_logs = []
             try:
                 driver.execute_script(_poke_js(token))
+                # Snapshot proofs synchronously before any real click can
+                # navigate away and wipe window.__xf (e.g. clicking the centre
+                # of a <form> that contains the injected handler).
+                pre_logs = list(driver.execute_script(
+                    "return window.__xf||[]") or [])
             except Exception:
                 pass
             try:
@@ -607,6 +636,12 @@ class BrowserPool:
             except Exception:
                 pass
             logs = self._collect(driver, token, getattr(self.opts, "browser_wait", 3.5))
+            if pre_logs:
+                seen_logs = set(str(x) for x in logs)
+                for item in pre_logs:
+                    if str(item) not in seen_logs:
+                        logs.append(item)
+                        seen_logs.add(str(item))
         except Exception as e:
             detail = "browser error: %s" % str(e)[:180]
             return {"hit": False, "logs": [], "error": True,

