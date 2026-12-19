@@ -204,6 +204,7 @@ def _poke_js(token):
   }
   function hit(el){
     if(!interactive(el))return;
+    try{el.style&&el.style.contentVisibility===''&&(el.style.contentVisibility='auto')}catch(e){}
     try{el.focus&&el.focus()}catch(e){}
     try{el.click&&el.click()}catch(e){}
     ['mouseover','pointerover','pointerrawupdate','mousedown','mouseup','click',
@@ -220,7 +221,6 @@ def _poke_js(token):
     for(var i=0;i<els.length&&n<40;i++){
       var html='';try{html=els[i].outerHTML||''}catch(e){}
       if(html.indexOf(t)>=0){
-        try{els[i].style&&els[i].style.contentVisibility===''&&(els[i].style.contentVisibility='auto')}catch(e){}
         hit(els[i]);n++;
       }
     }
