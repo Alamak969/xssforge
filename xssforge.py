@@ -1756,10 +1756,17 @@ def scan_point(point, opts, shared_state):
         # pages (id=27 -> SQL query -> UNION SELECT) only echo when a payload
         # alters the query, and malformed values can trigger error pages that
         # echo the input. Try a bounded payload-first probe before giving up.
-        _vals = (list(point.data.values()) if isinstance(point.data, dict)
-                 else [v for _k, v in (point.data or [])])
+        # Only the value of THIS parameter decides whether a SQL-shaped probe
+        # is plausible. Companion numeric params (e.g. id=25 next to
+        # option=com_jresearch) must not drag every routing param into the
+        # 29-vector UNION probe on slow targets.
+        if isinstance(point.data, dict):
+            _vals = [point.data.get(point.name, "")]
+        else:
+            _vals = [v for _k, v in (point.data or []) if _k == point.name]
         _numlike = any(str(v).strip().strip("'\"`").isdigit() for v in _vals)
-        if (point.location == "query" and not state["stop"].is_set()
+        if (point.location == "query" and base_status == 200
+                and not state["stop"].is_set()
                 and not (prof or {}).get("reflected") and _numlike):
             if not opts.quiet:
                 emit(c("    -> payload-first probe (quote/UNION vectors may trigger reflection)",
