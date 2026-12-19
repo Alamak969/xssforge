@@ -29,6 +29,15 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+# --insecure deliberately skips TLS verification on targets with incomplete
+# chains; silence urllib3's per-request InsecureRequestWarning so it does not
+# bury scan output and reports.
+try:
+    import urllib3 as _urllib3
+    _urllib3.disable_warnings(_urllib3.exceptions.InsecureRequestWarning)
+except Exception:
+    pass
+
 import payloads as P
 import xf_browser
 import xf_context
