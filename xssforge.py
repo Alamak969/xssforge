@@ -945,9 +945,12 @@ def _looks_blocked(resp):
     except Exception:
         return False
     body = (getattr(resp, "text", "") or "")[:6000].lower()
+    # "not acceptable" is deliberately not a body marker: ordinary form
+    # validation JS says "values in the form are not acceptable". HTTP 406 is
+    # still treated as a block by the status check above.
     markers = ("access denied", "request blocked", "blocked by",
                "web application firewall", "security policy",
-               "suspicious activity", "not acceptable",
+               "suspicious activity",
                "attention required", "challenge required")
     if any(m in body for m in markers):
         return True
