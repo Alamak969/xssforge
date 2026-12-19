@@ -95,7 +95,7 @@ STRATEGIES = [
     dict(name="attr-sq-break", context="attr_sq", needs=["'"],
          avoids=["<script"], payload="'><svg onload=confirm('__M__')>"),
     dict(name="attr-uq-handler", context="attr_unquoted", needs=["onmouseover"],
-         avoids=["<script"], payload=" onmouseover=confirm('__M__') "),
+         avoids=["<script"], payload="x onmouseover=confirm('__M__')"),
 
     # --- URL / navigation sinks (no event handler at all) -----------------
     dict(name="a-javascript", context="url", needs=["javascript:"],
